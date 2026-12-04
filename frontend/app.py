@@ -204,14 +204,16 @@ st.markdown(
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 8px;
-        padding: 6px 12px;
+        gap: 6px;
+        padding: 4px 10px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: var(--card2);
-        font-size: 11px;
-        font-weight: 650;
-        width: 100%;
+        background: transparent;
+        font-size: 10.5px;
+        font-weight: 600;
+        width: fit-content;
+        margin-left: auto;
+        white-space: nowrap;
     }}
 
     .brand-area {{
@@ -1403,19 +1405,27 @@ def show_agent_monitor() -> None:
     )
 
     tool_filter = st.session_state.get("agent_tool_filter", "ALL")
+    if tool_filter == "REMEDIATION":
+        visible_tools = [t for t in tools if t.get("is_remediation")]
+    elif tool_filter == "HIGH":
+        visible_tools = [t for t in tools if t.get("risk_level") == "HIGH"]
+    else:
+        visible_tools = list(tools)
+
     am1, am2, am3, am4 = st.columns(4, gap="medium")
     with am1:
         if st.button("Inspect Infra Grid →", key="am_kpi_infra", width="stretch", type="secondary"):
             st.session_state["nav_page"] = "Command Center"
             st.rerun()
     with am2:
+        rem_active = tool_filter == "REMEDIATION"
         if st.button(
-            "Show All Tools",
+            "Show All Tools" if rem_active else "Filter Remediation Only",
             key="am_kpi_all_tools",
             width="stretch",
-            type="primary" if tool_filter == "ALL" else "secondary",
+            type="primary" if rem_active else "secondary",
         ):
-            st.session_state["agent_tool_filter"] = "ALL"
+            st.session_state["agent_tool_filter"] = "ALL" if rem_active else "REMEDIATION"
             st.rerun()
     with am3:
         if st.button(
@@ -1424,19 +1434,27 @@ def show_agent_monitor() -> None:
             width="stretch",
             type="primary" if tool_filter == "HIGH" else "secondary",
         ):
-            st.session_state["agent_tool_filter"] = "HIGH"
+            st.session_state["agent_tool_filter"] = "ALL" if tool_filter == "HIGH" else "HIGH"
             st.rerun()
     with am4:
         if st.button("View Audit Trail →", key="am_kpi_audit", width="stretch", type="secondary"):
             st.session_state["nav_page"] = "Audit & Approvals"
             st.rerun()
 
+    if tool_filter == "HIGH":
+        st.info(f"Filtered to **HIGH-risk gated tools** (`{len(visible_tools)}` of `{len(tools)}`). Click again to show all.")
+    elif tool_filter == "REMEDIATION":
+        st.info(f"Filtered to **Remediation tools** (`{len(visible_tools)}` of `{len(tools)}`). Click **Show All Tools** to include diagnostics.")
+
     left, right = st.columns([1.2, 1], gap="medium")
     with left:
         section("Interactive tool runner", "Execute any registered tool through SafeExecutor.")
         with st.container(border=True):
-            tool_names = [t["name"] for t in tools]
-            selected_tool = st.selectbox("Select tool", tool_names)
+            tool_names = [t["name"] for t in visible_tools] or [t["name"] for t in tools]
+            preferred_tool = st.session_state.get("selected_agent_tool")
+            tool_idx = tool_names.index(preferred_tool) if preferred_tool in tool_names else 0
+            selected_tool = st.selectbox("Select tool", tool_names, index=tool_idx)
+            st.session_state["selected_agent_tool"] = selected_tool
             tool_meta = next(t for t in tools if t["name"] == selected_tool)
             st.caption(
                 f"{tool_meta['description']}  |  Risk: **{tool_meta['risk_level']}**"
@@ -1445,7 +1463,7 @@ def show_agent_monitor() -> None:
             default_svc = _TOOL_DEFAULT_SERVICE.get(selected_tool, sorted_svcs[0])
             default_idx = sorted_svcs.index(default_svc) if default_svc in sorted_svcs else 0
             target_service = st.selectbox("Target service", sorted_svcs, index=default_idx, key="runner_svc")
-            if st.button("Execute Tool via SafeExecutor", width="stretch"):
+            if st.button("Execute Tool via SafeExecutor", width="stretch", type="primary"):
                 try:
                     res = client.run_tool(selected_tool, {"service": target_service})
                     st.session_state.last_exec_result = res
@@ -1480,13 +1498,9 @@ def show_agent_monitor() -> None:
             else:
                 st.info("Run a tool or trigger an incident to inspect execution telemetry.")
 
-    tool_filter = st.session_state.get("agent_tool_filter", "ALL")
-    visible_tools = [
-        t for t in tools if tool_filter == "ALL" or t.get("risk_level") == tool_filter
-    ]
     section(
         f"Registered tools (`TOOL_REGISTRY` · {len(visible_tools)})",
-        f"Active filter: {tool_filter}",
+        f"Active filter: {tool_filter} · Click any row to load that tool into the runner above.",
     )
     tools_df = pd.DataFrame(
         [
@@ -1499,7 +1513,20 @@ def show_agent_monitor() -> None:
             for t in visible_tools
         ]
     )
-    st.dataframe(tools_df, width="stretch", hide_index=True)
+    tool_evt = st.dataframe(
+        tools_df,
+        key="agent_tools_table",
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+    )
+    sel_rows = getattr(getattr(tool_evt, "selection", None), "rows", None) or []
+    if sel_rows and 0 <= sel_rows[0] < len(tools_df):
+        picked_tool = str(tools_df.iloc[sel_rows[0]]["Tool"])
+        if picked_tool != st.session_state.get("selected_agent_tool"):
+            st.session_state["selected_agent_tool"] = picked_tool
+            st.rerun()
 
 
 def show_runbooks() -> None:

@@ -188,12 +188,12 @@ def render_top_nav(
         theme_name = "Deep Ocean"
     C = THEMES[theme_name]
 
-    mode_text = "FastAPI Connected" if backend_online else "Standalone Sandbox"
-    mode_color = C["success"] if backend_online else C["accent"]
+    mode_text = "FastAPI" if backend_online else "Sandbox"
+    mode_color = C["success"] if backend_online else C["muted"]
 
     with st.container(border=True):
         brand_col, status_col, reset_col = st.columns(
-            [3.4, 1.4, 0.9], vertical_alignment="center"
+            [4.0, 0.8, 0.9], vertical_alignment="center"
         )
         with brand_col:
             st.markdown(
