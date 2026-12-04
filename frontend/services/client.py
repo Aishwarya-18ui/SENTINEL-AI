@@ -93,12 +93,12 @@ class SentinelClient:
                 if query.strip():
                     data = _http_json(
                         "POST",
-                        "/runbooks/search",
+                        "/api/runbooks/search",
                         {"query": query.strip(), "top_k": top_k},
                         base_url=self.base_url,
                     )
                     return data.get("results", data) if isinstance(data, dict) else data
-                data = _http_json("GET", "/runbooks", base_url=self.base_url)
+                data = _http_json("GET", "/api/runbooks", base_url=self.base_url)
                 return data.get("runbooks", data) if isinstance(data, dict) else data
             except Exception:
                 pass
@@ -109,7 +109,7 @@ class SentinelClient:
     def get_runbook(self, runbook_id: str) -> dict[str, Any] | None:
         if self.backend_online:
             try:
-                return _http_json("GET", f"/runbooks/{runbook_id}", base_url=self.base_url)
+                return _http_json("GET", f"/api/runbooks/{runbook_id}", base_url=self.base_url)
             except Exception:
                 pass
         return get_runbook_by_id(runbook_id)
@@ -117,7 +117,7 @@ class SentinelClient:
     def get_infra(self) -> dict[str, dict[str, Any]]:
         if self.backend_online:
             try:
-                data = _http_json("GET", "/infra/state", base_url=self.base_url)
+                data = _http_json("GET", "/api/infra/state", base_url=self.base_url)
                 return data.get("services", data) if isinstance(data, dict) else data
             except Exception:
                 pass
@@ -126,7 +126,7 @@ class SentinelClient:
     def reset_demo(self) -> None:
         if self.backend_online:
             try:
-                _http_json("POST", "/infra/reset", {}, base_url=self.base_url)
+                _http_json("POST", "/api/infra/reset", {}, base_url=self.base_url)
             except Exception:
                 pass
         reset_infra_state()
@@ -135,7 +135,7 @@ class SentinelClient:
     def get_tools(self) -> list[dict[str, Any]]:
         if self.backend_online:
             try:
-                data = _http_json("GET", "/tools", base_url=self.base_url)
+                data = _http_json("GET", "/api/tools", base_url=self.base_url)
                 return data.get("tools", data) if isinstance(data, dict) else data
             except Exception:
                 pass
@@ -144,7 +144,7 @@ class SentinelClient:
     def get_tickets(self) -> list[dict[str, Any]]:
         if self.backend_online:
             try:
-                data = _http_json("GET", "/tickets", base_url=self.base_url)
+                data = _http_json("GET", "/api/tickets", base_url=self.base_url)
                 items = data.get("tickets", data) if isinstance(data, dict) else data
                 return [_normalize_ticket(item) for item in items]
             except Exception:
@@ -164,7 +164,7 @@ class SentinelClient:
             try:
                 created = _http_json(
                     "POST",
-                    "/tickets",
+                    "/api/tickets",
                     {
                         "title": title,
                         "description": description,
@@ -176,7 +176,7 @@ class SentinelClient:
                 ticket_id = created.get("ticket_id")
                 triaged = _http_json(
                     "POST",
-                    f"/tickets/{ticket_id}/triage",
+                    f"/api/tickets/{ticket_id}/triage",
                     {"auto_execute": auto_execute},
                     timeout=5.0,
                     base_url=self.base_url,
@@ -267,7 +267,7 @@ class SentinelClient:
     def get_pending_approvals(self) -> list[dict[str, Any]]:
         if self.backend_online:
             try:
-                data = _http_json("GET", "/approvals?status=PENDING", base_url=self.base_url)
+                data = _http_json("GET", "/api/approvals?status=PENDING", base_url=self.base_url)
                 return data.get("approvals", data) if isinstance(data, dict) else data
             except Exception:
                 pass
@@ -280,7 +280,7 @@ class SentinelClient:
             try:
                 return _http_json(
                     "POST",
-                    f"/approvals/{approval_id}/approve",
+                    f"/api/approvals/{approval_id}/approve",
                     {"reviewer": reviewer, "comment": comment},
                     timeout=5.0,
                     base_url=self.base_url,
@@ -312,7 +312,7 @@ class SentinelClient:
             try:
                 return _http_json(
                     "POST",
-                    f"/approvals/{approval_id}/reject",
+                    f"/api/approvals/{approval_id}/reject",
                     {"reviewer": reviewer, "reason": reason},
                     base_url=self.base_url,
                 )
@@ -337,7 +337,7 @@ class SentinelClient:
     def get_audit_entries(self) -> list[dict[str, Any]]:
         if self.backend_online:
             try:
-                data = _http_json("GET", "/audit-log", base_url=self.base_url)
+                data = _http_json("GET", "/api/audit-log", base_url=self.base_url)
                 return data.get("audit_log", data) if isinstance(data, dict) else data
             except Exception:
                 pass
