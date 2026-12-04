@@ -53,3 +53,30 @@ SENTINEL-AI/
     ├── verifier.py           # Post-remediation health & metric verification checks
     └── approval.py           # Human-in-the-loop gate for HIGH-risk / destructive actions
 ```
+
+---
+
+## 3. Member 2 Integration Contract (For Members 1, 3 & 4)
+
+### 3.1 RAG Engine (`rag.rag_engine`)
+- `retrieve_runbook(query: str, top_k: int = 3, category: str | None = None, service: str | None = None, min_score: float = 0.05) -> list[dict]`
+  - Returns ranked runbooks with `id`, `title`, `category`, `severity_default`, `service`, `tags`, `symptoms`, `recommended_tools`, `risk_level`, `score`, `score_breakdown`, `content`, `sections`.
+- `list_all_runbooks() -> list[dict]`
+- `get_runbook_by_id(runbook_id: str) -> dict | None`
+
+### 3.2 Safe Execution & Verification (`agent.executor` & `agent.verifier`)
+- `execute_tool(tool_name: str, params: dict | None = None, ticket_id: str = "INC-000", approval_id: str | None = None, verify: bool = True, runbook_id: str | None = None) -> dict`
+  - Returns `status` in `{"EXECUTED", "AWAITING_APPROVAL", "REJECTED", "FAILED"}` along with `tool_result`, `verification`, `approval`, and `execution_log`.
+- `execute_approved_action(approval_id: str, verify: bool = True, runbook_id: str | None = None) -> dict`
+- `verify_remediation(service: str, expected_checks: dict | None = None, runbook_id: str | None = None) -> dict`
+
+### 3.3 Human-in-the-Loop Approval (`agent.approval`)
+- `approve_request(approval_id: str, reviewer: str = "sre-oncall", comment: str = "Approved by operator.") -> dict`
+- `reject_request(approval_id: str, reviewer: str = "sre-oncall", reason: str = "Rejected by operator.") -> dict`
+- `list_pending_approvals(ticket_id: str | None = None) -> list[dict]`
+- `get_audit_log(ticket_id: str | None = None) -> list[dict]`
+
+### 3.4 Infrastructure State & Tool Metadata (`agent.tools`)
+- `get_infra_state(service: str | None = None) -> dict`
+- `list_tools() -> list[dict]`
+- `reset_infra_state() -> dict`
