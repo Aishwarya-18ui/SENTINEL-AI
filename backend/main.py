@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +39,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     application.state.repo = SentinelRepository(db_path=db_path)
     application.state.orchestrator = SentinelOrchestrator(repo=application.state.repo)
 
+    raw_origins = os.environ.get(
+        "SENTINEL_CORS_ORIGINS",
+        "http://localhost:8501,http://127.0.0.1:8501",
+    )
+    allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Sentinel-Token"],
     )
 
     application.include_router(tickets_router)
@@ -56,6 +63,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {
             "status": "ok",
             "service": "sentinel-ai-backend",
+            "mode": "simulated-demo",
+            "simulated_infrastructure": True,
             "database": str(application.state.repo._resolved_path()),
         }
 
@@ -63,3 +72,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.environ.get("SENTINEL_HOST", "127.0.0.1")
+    port = int(os.environ.get("SENTINEL_PORT", "8000"))
+    uvicorn.run("backend.main:app", host=host, port=port, reload=False)

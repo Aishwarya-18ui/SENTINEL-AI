@@ -10,6 +10,7 @@ from agent.approval import (
     ApprovalStatus,
     approval_manager,
     approve_request,
+    compute_plan_hash,
     get_approval_status,
     reject_request,
 )
@@ -176,6 +177,10 @@ class SentinelOrchestrator:
             "ticket_id": db_record["ticket_id"],
             "tool_name": db_record["tool_name"],
             "params": deepcopy(db_record["params"]),
+            "plan_hash": db_record.get("plan_hash") or compute_plan_hash(
+                db_record["ticket_id"], db_record["tool_name"], db_record["params"]
+            ),
+            "consumed": bool(db_record.get("consumed", False)),
             "risk_level": db_record["risk_level"],
             "reason": db_record["reason"],
             "requested_by": db_record["requested_by"],
@@ -350,7 +355,14 @@ class SentinelOrchestrator:
         )
 
         if auto_execute and plan:
-            self._run_planned_steps(ticket_id=ticket_id, steps=plan, runbook_id=runbook_id)
+            require_review_gate = bool(ai_analysis.get("needs_human_review"))
+            self._run_planned_steps(
+                ticket_id=ticket_id,
+                steps=plan,
+                runbook_id=runbook_id,
+                require_human_review=require_review_gate,
+            )
+
 
         return self.get_ticket_detail(ticket_id)  # type: ignore[return-value]
 
@@ -360,6 +372,7 @@ class SentinelOrchestrator:
         steps: list[dict[str, Any]],
         runbook_id: str | None = None,
         verify: bool = True,
+        require_human_review: bool = False,
     ) -> list[dict[str, Any]]:
         """Execute planned steps sequentially, persisting each step and stopping once verified or gated."""
         existing_count = len(self.repo.get_execution_logs(ticket_id))
@@ -370,6 +383,10 @@ class SentinelOrchestrator:
         for idx, step in enumerate(steps):
             tool_name = step.get("tool_name", "")
             params = step.get("params") or {}
+            spec = TOOL_REGISTRY.get(tool_name)
+            gate_step = bool(
+                require_human_review and spec and spec.get("is_remediation", False)
+            )
             res = execute_tool(
                 tool_name=tool_name,
                 params=params,
@@ -377,6 +394,7 @@ class SentinelOrchestrator:
                 approval_id=step.get("approval_id"),
                 verify=verify,
                 runbook_id=runbook_id,
+                force_approval=gate_step,
             )
             self.repo.add_execution_log(ticket_id, res, step_index=existing_count + idx)
             step_results.append(res)
@@ -586,6 +604,8 @@ class SentinelOrchestrator:
             )
             step_index = len(self.repo.get_execution_logs(ticket_id))
             self.repo.add_execution_log(ticket_id, execution_res, step_index=step_index)
+            if execution_res.get("approval", {}).get("consumed"):
+                self.repo.upsert_approval(execution_res["approval"], runbook_id=runbook_id)
 
             verification = execution_res.get("verification")
             if execution_res["status"] == "EXECUTED" and (

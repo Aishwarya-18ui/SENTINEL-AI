@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
+import json
 from typing import Any
 import uuid
 
@@ -14,6 +16,19 @@ class ApprovalStatus:
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+
+def compute_plan_hash(
+    ticket_id: str, tool_name: str, params: dict[str, Any]
+) -> str:
+    """Compute a deterministic SHA-256 hash binding approval to exact action and parameters."""
+    canonical = json.dumps(
+        {"ticket_id": ticket_id, "tool_name": tool_name, "params": params},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 def _copy_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -54,13 +69,16 @@ class ApprovalManager:
         spec = get_tool_spec(tool_name)
         risk_level = spec["risk_level"] if spec else "HIGH"
 
+        plan_hash = compute_plan_hash(ticket_id, tool_name, params)
         record = {
             "approval_id": approval_id,
             "ticket_id": ticket_id,
             "tool_name": tool_name,
             "params": deepcopy(params),
+            "plan_hash": plan_hash,
+            "consumed": False,
             "risk_level": risk_level,
-            "reason": reason or f"Execution of HIGH-risk tool '{tool_name}' requires approval.",
+            "reason": reason or f"Execution of tool '{tool_name}' requires human approval.",
             "requested_by": requested_by,
             "status": ApprovalStatus.PENDING,
             "reviewer": None,
@@ -133,6 +151,40 @@ class ApprovalManager:
             for entry in self._audit_log
             if entry.get("ticket_id") == ticket_id
         ]
+
+    def verify_binding(
+        self,
+        approval_id: str,
+        ticket_id: str,
+        tool_name: str,
+        params: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """Verify an approval is APPROVED, unconsumed, and bound to the exact tool/params."""
+        record = self._requests.get(approval_id)
+        if record is None:
+            return False, f"Approval ID '{approval_id}' not found."
+        if record["status"] == ApprovalStatus.REJECTED:
+            return False, f"Approval '{approval_id}' was REJECTED."
+        if record["status"] != ApprovalStatus.APPROVED:
+            return False, f"Approval '{approval_id}' is {record['status']}."
+        if record.get("consumed", False):
+            return False, f"Approval '{approval_id}' has already been consumed."
+        expected_hash = record.get("plan_hash") or compute_plan_hash(
+            record["ticket_id"], record["tool_name"], record.get("params", {})
+        )
+        actual_hash = compute_plan_hash(ticket_id, tool_name, params)
+        if expected_hash != actual_hash:
+            return (
+                False,
+                f"Approval mismatch for '{approval_id}': proposed action or parameters changed since approval.",
+            )
+        return True, "OK"
+
+    def mark_consumed(self, approval_id: str) -> None:
+        """Mark an approved request as consumed so it cannot be replayed."""
+        if approval_id in self._requests:
+            self._requests[approval_id]["consumed"] = True
+            self._requests[approval_id]["updated_at"] = _utc_now()
 
     def reset(self) -> None:
         """Clear all stored approval requests and audit log entries."""

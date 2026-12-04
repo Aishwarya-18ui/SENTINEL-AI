@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     status TEXT NOT NULL,
     reviewer TEXT,
     decision_comment TEXT,
+    plan_hash TEXT,
+    consumed INTEGER NOT NULL DEFAULT 0,
     runbook_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -137,6 +139,13 @@ def init_db(db_path: str | Path | None = None) -> Path:
     resolved = get_db_path(db_path)
     with db_session(resolved) as conn:
         conn.executescript(SCHEMA_SQL)
+        approval_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(approvals);").fetchall()
+        }
+        if "plan_hash" not in approval_columns:
+            conn.execute("ALTER TABLE approvals ADD COLUMN plan_hash TEXT;")
+        if "consumed" not in approval_columns:
+            conn.execute("ALTER TABLE approvals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0;")
     return resolved
 
 

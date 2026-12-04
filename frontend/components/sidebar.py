@@ -41,8 +41,8 @@ THEMES = {
         "card": "#FFFFFF",
         "card2": "#EAF0F8",
         "text": "#19283D",
-        "muted": "#6D7D92",
-        "border": "#DCE5EF",
+        "muted": "#52637A",
+        "border": "#B8C7DC",
         "accent": "#3979CE",
         "accent_soft": "#E3EFFD",
         "button_text": "#FFFFFF",
@@ -75,8 +75,8 @@ THEMES = {
         "card": "#FFFDF8",
         "card2": "#EEE8DC",
         "text": "#332E28",
-        "muted": "#81766A",
-        "border": "#E1D8C9",
+        "muted": "#6B6054",
+        "border": "#C9B9A0",
         "accent": "#A77945",
         "accent_soft": "#F0E5D5",
         "button_text": "#FFFFFF",
@@ -143,12 +143,22 @@ def render_sidebar(backend_online: bool = False, pending_count: int = 0):
             approval_label,
         ]
 
+        current_page = st.session_state.get("nav_page", "Command Center")
+        default_idx = 0
+        for idx, opt in enumerate(nav_options):
+            normalized = "Audit & Approvals" if opt.startswith("Audit & Approvals") else opt
+            if normalized == current_page:
+                default_idx = idx
+                break
+
         selected = st.radio(
             "Navigation",
             nav_options,
+            index=default_idx,
             label_visibility="collapsed",
         )
         page = "Audit & Approvals" if selected.startswith("Audit & Approvals") else selected
+        st.session_state["nav_page"] = page
 
         mode_text = "FastAPI Backend Connected" if backend_online else "Standalone Engine Active"
         st.markdown(
@@ -165,3 +175,76 @@ def render_sidebar(backend_online: bool = False, pending_count: int = 0):
         )
 
     return page, theme_name, THEMES[theme_name]
+
+
+def render_top_nav(
+    backend_online: bool = False,
+    pending_count: int = 0,
+    on_reset=None,
+):
+    """Render a sleek top SaaS navigation & control bar instead of a left sidebar."""
+    theme_name = st.session_state.get("theme_choice", "Deep Ocean")
+    if theme_name not in THEMES:
+        theme_name = "Deep Ocean"
+    C = THEMES[theme_name]
+
+    mode_text = "FastAPI Connected" if backend_online else "Standalone Sandbox"
+    mode_color = C["success"] if backend_online else C["accent"]
+
+    with st.container(border=True):
+        brand_col, status_col, reset_col = st.columns(
+            [3.4, 1.4, 0.9], vertical_alignment="center"
+        )
+        with brand_col:
+            st.markdown(
+                """
+                <div class="top-brand-area">
+                    <div class="brand-mark">S</div>
+                    <div>
+                        <div class="brand-name">SENTINEL AI</div>
+                        <div class="brand-caption">AUTONOMOUS SRE COMMAND CENTER · PS 2.1</div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with status_col:
+            st.markdown(
+                f"""
+                <div class="top-status-pill" style="border-color:{mode_color}; color:{mode_color};">
+                    <span class="online-dot" style="background:{mode_color};"></span>
+                    {mode_text}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with reset_col:
+            if st.button("Reset Demo", key="top_reset_btn", width="stretch", type="secondary"):
+                if callable(on_reset):
+                    on_reset()
+
+        approval_label = (
+            f"Audit & Approvals ({pending_count})" if pending_count > 0 else "Audit & Approvals"
+        )
+        workspaces = [
+            ("Command Center", "Command Center"),
+            ("Incidents", "Incidents"),
+            ("Agent Monitor", "Agent Monitor"),
+            ("Runbook Library", "Runbook Library"),
+            ("Audit & Approvals", approval_label),
+        ]
+        current_page = st.session_state.get("nav_page", "Command Center")
+        nav_cols = st.columns(len(workspaces), gap="small")
+        for col, (page_id, label) in zip(nav_cols, workspaces):
+            is_active = current_page == page_id
+            with col:
+                if st.button(
+                    label,
+                    key=f"topnav_{page_id}",
+                    width="stretch",
+                    type="primary" if is_active else "secondary",
+                ):
+                    st.session_state["nav_page"] = page_id
+                    st.rerun()
+
+    return st.session_state.get("nav_page", "Command Center"), theme_name, C

@@ -1,163 +1,102 @@
 # SENTINEL AI — Autonomous IT Incident Triage & Runbook Execution Agent
 **Hyperion 2026 | Theme 02: Agentic AI for Everyday Workflows (PS 2.1)**
 
-SENTINEL AI is an autonomous IT operations and SRE assistant that ingests incoming server/application alerts, retrieves matching troubleshooting runbooks via RAG, executes safe remediation tools (with human-in-the-loop approval for `HIGH`-risk actions), verifies recovery against live infrastructure telemetry, persists tickets and audit trails in SQLite, and surfaces everything in a real-time Streamlit Command Center.
+SENTINEL AI is a prototype autonomous IT operations and SRE assistant that ingests incident alerts, classifies and diagnoses them with a rule-based AI engine, retrieves matching troubleshooting runbooks via hybrid RAG, executes deterministic remediation tools against an **in-memory simulated infrastructure (`INFRA_STATE`)**, gates high-risk or low-confidence actions behind human-in-the-loop approval, verifies recovery metrics, persists state in SQLite, and surfaces everything in a Streamlit Command Center.
+
+> **Simulation Boundary:** All infrastructure telemetry and remediation tools operate strictly against an **in-memory simulated state (`agent/tools.py:INFRA_STATE`)**. No live cloud APIs, Kubernetes clusters, shell commands, or external LLMs are connected.
 
 ---
 
 ## 1. System Architecture & Workflow
 ```text
 [Streamlit Command Center (frontend/)]
-       │  (1) Trigger Demo Alert / Submit Incident
+       │  (1) Create Ticket (auto_triage=False) -> Triage Once
        ▼
 [FastAPI REST API + SQLite (backend/ & database/)]
-       │  (2) Persist Ticket (OPEN) & Dispatch Orchestrator
+       │  (2) Persist Ticket & Dispatch Orchestrator
        ▼
-[RAG Engine (rag/)] ◄───► 10 Structured SRE Runbooks (rag/runbooks/)
-       │  (3) Hybrid TF-IDF + Metadata Matching
+[AI Engine (ai_engine/)] ◄───► [RAG Engine (rag/)] (10 SRE Runbooks)
+       │  (3) Boundary-Aware Classification, Diagnosis & Validated Plan
        ▼
 [Safe Execution Pipeline (agent/)]
-       ├──► LOW / MEDIUM Tools (tools.py -> executor.py -> verifier.py) ──► RESOLVED
-       └──► HIGH-Risk Tools (approval.py) ──► AWAITING_APPROVAL ──► Operator Approves ──► RESOLVED
-```
-
-*(Note: `frontend/services/client.py` automatically connects to the FastAPI backend when running on `http://127.0.0.1:8000` and seamlessly falls back in-process to `rag/` and `agent/` for zero-setup standalone demos.)*
-
----
-
-## 2. Repository Structure
-```text
-SENTINEL-AI/
-├── frontend/                         # Streamlit Operations Command Center
-│   ├── app.py                        # 5-page dashboard (Command Center, Incidents, Agent Monitor, Runbooks, Approvals)
-│   ├── services/
-│   │   ├── __init__.py
-│   │   └── client.py                 # Unified FastAPI + standalone RAG/Agent client
-│   ├── components/
-│   │   ├── __init__.py
-│   │   ├── sidebar.py                # Theme switcher (6 themes), navigation, live approval badge
-│   │   ├── metrics.py                # KPI metric cards
-│   │   └── incident_table.py         # Formatted ticket queue table
-│   └── assets/
-│       └── style.css
-│
-├── backend/                          # FastAPI REST API & Integration Orchestrator
-│   ├── main.py                       # App factory, CORS, lifespan DB init, /health
-│   ├── dependencies.py               # FastAPI dependency injection
-│   ├── schemas.py                    # Pydantic request/response models
-│   ├── routes/
-│   │   ├── tickets.py                # /api/tickets endpoints
-│   │   ├── approvals.py              # /api/approvals & /api/audit-log endpoints
-│   │   ├── runbooks.py               # /api/runbooks endpoints
-│   │   └── infra.py                  # /api/infra, /api/tools, /api/dashboard/summary
-│   └── services/
-│       └── integration.py            # SentinelOrchestrator bridging RAG, Agent & SQLite
-│
-├── database/                         # SQLite Persistence Layer
-│   ├── db.py                         # Schema & connection management (tickets, execution_logs, approvals, audit_logs)
-│   └── repository.py                 # SentinelRepository CRUD & audit queries
-│
-├── rag/                              # RAG Knowledge & Runbook Retrieval Engine
-│   ├── __init__.py
-│   ├── document_loader.py            # Pure-Python YAML frontmatter + Markdown section parser
-│   ├── retriever.py                  # Hybrid weighted TF-IDF + tag/service/category scorer
-│   ├── rag_engine.py                 # RAGEngine, retrieve_runbook(), list_all_runbooks(), get_runbook_by_id(), reload_runbooks()
-│   └── runbooks/                     # 10 structured SRE troubleshooting runbooks (RB-001 .. RB-010)
-│       ├── 01_redis_oom.md
-│       ├── 02_postgres_connection_pool.md
-│       ├── 03_api_502_bad_gateway.md
-│       ├── 04_k8s_crashloop_backoff.md
-│       ├── 05_ssl_certificate_expiry.md
-│       ├── 06_disk_space_exhaustion.md
-│       ├── 07_kafka_consumer_lag.md
-│       ├── 08_auth_service_latency.md
-│       ├── 09_bad_deployment_rollback.md
-│       └── 10_dns_resolution_failure.md
-│
-├── agent/                            # Deterministic Execution, Verification & Approval Gate
-│   ├── __init__.py
-│   ├── tools.py                      # INFRA_STATE (10 services) + TOOL_REGISTRY (14 diagnostic/remediation tools)
-│   ├── verifier.py                   # Post-remediation health & metric threshold verification
-│   ├── approval.py                   # Human-in-the-loop gate & immutable audit log for HIGH-risk tools
-│   └── executor.py                   # SafeExecutor: validation, LLM param coercion, gating & execute_plan()
-│
-├── tests/
-│   ├── test_member2_rag_execution.py # 11 standalone unit/e2e tests for RAG & Agent pipeline
-│   ├── test_member4_database.py      # SQLite repository & schema tests
-│   └── test_member4_backend_e2e.py   # FastAPI TestClient end-to-end API tests
-│
-├── requirements.txt
-└── README.md
+       ├──► LOW / MEDIUM Safe Tools (tools.py -> executor.py -> verifier.py) ──► RESOLVED
+       └──► HIGH-Risk or Human-Review-Gated Actions (approval.py + plan_hash) ──► AWAITING_APPROVAL ──► RESOLVED
 ```
 
 ---
 
-## 3. Quick Start
+## 2. Quick Start
 
-### Run the Streamlit Command Center (Standalone Mode)
-```bash
-streamlit run frontend/app.py
-```
-Opens at **http://localhost:8501** with full RAG runbook search, 10-service `INFRA_STATE` telemetry, one-click demo alerts, and human-in-the-loop approval controls.
-
-### Run the Full Stack (FastAPI Backend + Streamlit Frontend)
+### Option A: Standalone Demo Mode (Zero Backend Setup)
 1. Install dependencies:
    ```bash
    pip install -r requirements.txt
    ```
-2. Start the FastAPI backend:
+2. Launch the Streamlit Command Center:
    ```bash
-   uvicorn backend.main:app --reload --port 8000
+   streamlit run frontend/app.py
    ```
-3. Start the Streamlit frontend in another terminal:
+   Opens at **http://localhost:8501** in **Standalone Engine Mode** (using `rag/` and `agent/` directly in-process).
+
+### Option B: Full-Stack Mode (FastAPI + SQLite + Streamlit)
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Start the FastAPI backend (binds to `127.0.0.1:8000` by default):
+   ```bash
+   python -m backend.main
+   ```
+3. Start the Streamlit frontend in a second terminal:
    ```bash
    streamlit run frontend/app.py
    ```
 
----
-
-## 4. FastAPI Endpoints (`backend/`)
-- **Health:** `GET /health`
-- **Tickets:** `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{ticket_id}`, `PATCH /api/tickets/{ticket_id}`, `POST /api/tickets/{ticket_id}/triage`, `POST /api/tickets/{ticket_id}/execute`, `POST /api/tickets/{ticket_id}/execute-plan`
-- **Approvals & Audit:** `GET /api/approvals`, `GET /api/approvals/{approval_id}`, `POST /api/approvals/{approval_id}/approve`, `POST /api/approvals/{approval_id}/reject`, `GET /api/audit-log`
-- **Runbooks:** `GET /api/runbooks`, `POST /api/runbooks/search`, `GET /api/runbooks/{runbook_id}`
-- **Infrastructure & Dashboard:** `GET /api/infra/state`, `GET /api/infra/state/{service}`, `POST /api/infra/reset`, `GET /api/tools`, `GET /api/dashboard/summary`
-
----
-
-## 5. Core Python APIs (`rag/` & `agent/`)
-
-### RAG Engine (`rag.rag_engine`)
-- `retrieve_runbook(query: str, top_k: int = 3, category: str | None = None, service: str | None = None, min_score: float = 0.05) -> list[dict]`
-- `list_all_runbooks() -> list[dict]`
-- `get_runbook_by_id(runbook_id: str) -> dict | None`
-- `reload_runbooks(runbooks_dir: Path | str | None = None) -> RAGEngine`
-
-### Safe Execution & Verification (`agent.executor` & `agent.verifier`)
-- `execute_tool(tool_name: str, params: dict | None = None, ticket_id: str = "INC-000", approval_id: str | None = None, verify: bool = True, runbook_id: str | None = None) -> dict`
-- `execute_approved_action(approval_id: str, verify: bool = True, runbook_id: str | None = None) -> dict`
-- `execute_plan(steps: list[dict], ticket_id: str = "INC-000", runbook_id: str | None = None, verify: bool = True) -> dict`
-- `verify_remediation(service: str, expected_checks: dict | None = None, runbook_id: str | None = None) -> dict`
-
-### Human-in-the-Loop Approval (`agent.approval`) & Infra (`agent.tools`)
-- `approve_request(approval_id: str, reviewer: str = "sre-oncall", comment: str = "Approved by operator.") -> dict`
-- `reject_request(approval_id: str, reviewer: str = "sre-oncall", reason: str = "Rejected by operator.") -> dict`
-- `list_pending_approvals(ticket_id: str | None = None) -> list[dict]`
-- `get_audit_log(ticket_id: str | None = None) -> list[dict]`
-- `get_infra_state(service: str | None = None) -> dict` | `list_tools() -> list[dict]` | `reset_infra_state() -> dict`
+### Environment Variables
+| Variable | Default | Purpose |
+|---|---|---|
+| `SENTINEL_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by `frontend/services/client.py` |
+| `SENTINEL_API_TOKEN` | *(unset)* | Optional `X-Sentinel-Token` required on `/api/infra/reset`, `/execute`, `/approve`, and `/reject` when set |
+| `SENTINEL_CORS_ORIGINS` | `http://localhost:8501,http://127.0.0.1:8501` | Comma-separated allowed CORS origins |
+| `SENTINEL_HOST` | `127.0.0.1` | FastAPI bind host |
+| `SENTINEL_PORT` | `8000` | FastAPI bind port |
 
 ---
 
-## 6. Verification & Tests
-Run the RAG & Execution suite (zero external dependencies):
+## 3. Approval Gate & Safety Model
+- **Risk Tiers:** Tools in `agent/tools.py` are tagged `LOW`, `MEDIUM`, or `HIGH` risk.
+  - `LOW` / `MEDIUM` tools (e.g., `flush_redis_expired_keys`, `reset_db_connection_pool`, `flush_dns_cache`) can auto-execute when `auto_execute=True`.
+  - `HIGH`-risk tools (`rollback_deployment`, `prune_disk_archives`) always pause in `AWAITING_APPROVAL`.
+- **Policy Gate:** Incidents classified as `UNKNOWN` or flagged `needs_human_review=True` are blocked by `force_approval=True` before any remediation runs.
+- **Parameter Binding (`plan_hash`):** Every approval stores a SHA-256 `plan_hash` over `(ticket_id, tool_name, params)` and a `consumed` flag. Tampering with parameters after approval or replaying a consumed approval is rejected.
+- **Demo Reset:** Clicking **Reset Demo Infra** (or `POST /api/infra/reset`) restores `INFRA_STATE` and clears in-memory approvals; passing `?include_db=true` also clears SQLite tables.
+
+---
+
+## 4. 2–3 Minute Demo Walkthrough
+1. **Open Command Center (`http://localhost:8501`):** Note the 3 pre-seeded **Sample** incidents (`is_sample=True`), the honest empty-state trend chart (until real timestamped incidents are created), and the 10 simulated services in `INFRA_STATE`.
+2. **Auto-Remediation (`LOW` Risk):** Go to **Incidents** → click **Redis OOM (LOW)**. RAG matches `RB-001`, `SafeExecutor` runs `flush_redis_expired_keys`, `verify_remediation()` confirms `memory_pct < 80%`, and `redis-cache` turns `HEALTHY`.
+3. **Human-in-the-Loop Gate (`HIGH` Risk):** Click **Payment Rollback (HIGH)**. RAG matches `RB-009` (`rollback_deployment`), which pauses at `AWAITING_APPROVAL` with a `plan_hash`.
+4. **Approve & Verify:** Open **Audit & Approvals** → inspect the proposed tool, service, parameters, and `plan_hash` → click **Approve & Execute** (or **Reject**). Confirm `payment-api` recovers to `HEALTHY` and the event is recorded in the audit log.
+
+---
+
+## 5. Verification & Tests
+Run the entire test suite (root AI engine tests + `tests/` suites) with one canonical command:
 ```bash
-python -m unittest tests/test_member2_rag_execution.py -v
+python -m unittest discover -v
 ```
-Run the SQLite database suite:
+*(Note: `tests/test_member4_backend_e2e.py` requires `fastapi` and `httpx` from `requirements.txt`.)*
+
+Run the standalone RAG held-out evaluation (Recall@1, Recall@3, MRR, and abstention):
 ```bash
-python -m unittest tests/test_member4_database.py -v
+python -m unittest tests.test_rag_evaluation -v
 ```
-Run the full FastAPI E2E suite (requires `requirements.txt`):
-```bash
-python -m unittest tests/test_member4_backend_e2e.py -v
-```
+
+---
+
+## 6. Limitations
+- Infrastructure state (`INFRA_STATE`) is simulated in memory and does not execute real Kubernetes, database, or OS commands.
+- `ai_engine/` uses deterministic boundary-aware keyword/telemetry rules rather than a live external LLM.
+- In Standalone Demo Mode, tickets and logs live in `st.session_state`; use Full-Stack Mode (`python -m backend.main`) for SQLite persistence.
+- `SENTINEL_API_TOKEN` is an optional shared header token for demo mutation routes, not full multi-user authentication/RBAC.

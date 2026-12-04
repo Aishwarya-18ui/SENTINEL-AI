@@ -56,6 +56,7 @@ class SafeExecutor:
         approval_id: str | None = None,
         verify: bool = True,
         runbook_id: str | None = None,
+        force_approval: bool = False,
     ) -> dict[str, Any]:
         """Execute a registered tool with parameter validation, approval gating, and verification."""
         log: list[str] = []
@@ -138,17 +139,24 @@ class SafeExecutor:
                 "timestamp": _utc_now(),
             }
 
-        # Human-in-the-loop approval gate for HIGH-risk tools
+        # Human-in-the-loop approval gate for HIGH-risk or policy-gated tools
         approval_record: dict[str, Any] | None = None
-        if self.approvals.requires_approval(tool_name, risk_level=risk_level):
+        needs_gate = force_approval or self.approvals.requires_approval(tool_name, risk_level=risk_level)
+        if needs_gate:
             if approval_id is None:
+                reason = (
+                    f"Human review required by policy before running '{tool_name}'."
+                    if force_approval and risk_level != "HIGH"
+                    else f"Execution of HIGH-risk tool '{tool_name}' requires approval."
+                )
                 approval_record = self.approvals.request_approval(
                     ticket_id=ticket_id,
                     tool_name=tool_name,
                     params=call_params,
+                    reason=reason,
                 )
                 log.append(
-                    f"Paused: '{tool_name}' is HIGH risk. Created approval request "
+                    f"Paused: '{tool_name}' gated for approval. Created "
                     f"{approval_record['approval_id']} (AWAITING_APPROVAL)."
                 )
                 return {
@@ -208,11 +216,35 @@ class SafeExecutor:
                     "timestamp": _utc_now(),
                 }
 
+            bound_ok, bound_msg = self.approvals.verify_binding(
+                approval_id=approval_id,
+                ticket_id=ticket_id,
+                tool_name=tool_name,
+                params=call_params,
+            )
+            if not bound_ok:
+                log.append(f"Blocked: {bound_msg}")
+                return {
+                    "status": "FAILED",
+                    "tool": tool_name,
+                    "params": call_params,
+                    "risk_level": risk_level,
+                    "error": bound_msg,
+                    "tool_result": None,
+                    "verification": None,
+                    "approval": approval_record,
+                    "execution_log": log,
+                    "timestamp": _utc_now(),
+                }
+
             log.append(f"Approval {approval_id} verified (APPROVED by {approval_record['reviewer']}).")
 
         # Execute tool safely
         try:
             tool_result = spec["fn"](**call_params)
+            if approval_id and needs_gate:
+                self.approvals.mark_consumed(approval_id)
+                approval_record = self.approvals.get_approval_status(approval_id)
             log.append(f"Executed '{tool_name}': {tool_result.get('message', 'OK')}")
         except Exception as exc:
             err = f"Tool execution error in '{tool_name}': {exc}"
@@ -283,6 +315,7 @@ class SafeExecutor:
             approval_id=approval_id,
             verify=verify,
             runbook_id=runbook_id,
+            force_approval=True,
         )
 
     def execute_plan(
@@ -340,6 +373,7 @@ def execute_tool(
     approval_id: str | None = None,
     verify: bool = True,
     runbook_id: str | None = None,
+    force_approval: bool = False,
 ) -> dict[str, Any]:
     """Execute a tool through the default SafeExecutor."""
     return _DEFAULT_EXECUTOR.execute_tool(
@@ -349,6 +383,7 @@ def execute_tool(
         approval_id=approval_id,
         verify=verify,
         runbook_id=runbook_id,
+        force_approval=force_approval,
     )
 
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import Request
+import hmac
+import os
+
+from fastapi import Header, HTTPException, Request
 
 from backend.services.integration import SentinelOrchestrator
 from database.repository import SentinelRepository
@@ -25,3 +28,17 @@ def get_orchestrator(request: Request) -> SentinelOrchestrator:
         orchestrator = SentinelOrchestrator(repo=get_repository(request))
         request.app.state.orchestrator = orchestrator
     return orchestrator
+
+
+def require_api_token(
+    x_sentinel_token: str | None = Header(default=None, alias="X-Sentinel-Token"),
+) -> None:
+    """Require X-Sentinel-Token header on sensitive mutations when SENTINEL_API_TOKEN is set."""
+    expected = os.environ.get("SENTINEL_API_TOKEN", "").strip()
+    if not expected:
+        return
+    if not x_sentinel_token or not hmac.compare_digest(x_sentinel_token, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid X-Sentinel-Token header.",
+        )

@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from backend.dependencies import get_orchestrator, get_repository
+from backend.dependencies import get_orchestrator, get_repository, require_api_token
 from backend.schemas import ApprovalDecisionRequest
 from backend.services.integration import SentinelOrchestrator
 from database.repository import SentinelRepository
@@ -37,7 +37,7 @@ def get_approval(
     return record
 
 
-@router.post("/approvals/{approval_id}/approve")
+@router.post("/approvals/{approval_id}/approve", dependencies=[Depends(require_api_token)])
 def approve_action(
     approval_id: str,
     payload: ApprovalDecisionRequest | None = None,
@@ -58,7 +58,7 @@ def approve_action(
         raise HTTPException(status_code=409, detail="Approval request cannot be processed.") from None
 
 
-@router.post("/approvals/{approval_id}/reject")
+@router.post("/approvals/{approval_id}/reject", dependencies=[Depends(require_api_token)])
 def reject_action(
     approval_id: str,
     payload: ApprovalDecisionRequest | None = None,
@@ -72,10 +72,10 @@ def reject_action(
             reviewer=decision.reviewer,
             reason=decision.comment,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Approval not found.") from None
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Approval request cannot be processed.") from None
 
 
 @router.get("/audit-log")

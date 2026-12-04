@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from backend.dependencies import get_orchestrator, get_repository
+from backend.dependencies import get_orchestrator, get_repository, require_api_token
 from backend.schemas import (
     PlanExecuteRequest,
     TicketCreateRequest,
@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api/tickets", tags=["Tickets"])
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_ticket(
     payload: TicketCreateRequest,
+    _token: None = Depends(require_api_token),
     orchestrator: SentinelOrchestrator = Depends(get_orchestrator),
 ) -> dict[str, Any]:
     """Create a new incident ticket and optionally run autonomous triage and safe remediation."""
@@ -97,6 +98,7 @@ def update_ticket(
 def triage_ticket(
     ticket_id: str,
     payload: TriageRequest | None = None,
+    _token: None = Depends(require_api_token),
     orchestrator: SentinelOrchestrator = Depends(get_orchestrator),
 ) -> dict[str, Any]:
     """Run AI/RAG classification, runbook matching, and optional execution on an existing ticket."""
@@ -107,7 +109,7 @@ def triage_ticket(
         raise HTTPException(status_code=404, detail="Ticket or requested resource not found.") from None
 
 
-@router.post("/{ticket_id}/execute")
+@router.post("/{ticket_id}/execute", dependencies=[Depends(require_api_token)])
 def execute_ticket_tool(
     ticket_id: str,
     payload: ToolExecuteRequest,
@@ -127,7 +129,7 @@ def execute_ticket_tool(
         raise HTTPException(status_code=404, detail="Ticket or requested resource not found.") from None
 
 
-@router.post("/{ticket_id}/execute-plan")
+@router.post("/{ticket_id}/execute-plan", dependencies=[Depends(require_api_token)])
 def execute_ticket_plan(
     ticket_id: str,
     payload: PlanExecuteRequest,

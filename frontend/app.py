@@ -16,10 +16,16 @@ for p in (str(FRONTEND_DIR), str(PROJECT_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from agent.tools import TOOL_REGISTRY
 from components.incident_table import render_incident_table
 from components.metrics import render_metrics
-from components.sidebar import render_sidebar
-from services.client import SentinelClient
+from components.sidebar import THEMES, render_top_nav
+from services.analytics import (
+    build_incident_context_and_options,
+    compute_incident_trend,
+    filter_incidents,
+)
+from services.client import BackendAPIError, SentinelClient
 
 
 # ---------------------------------------------------------
@@ -30,7 +36,7 @@ st.set_page_config(
     page_title="SENTINEL AI | Operations Command Center",
     page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -49,9 +55,10 @@ def initialize_state() -> None:
                 "Priority": "Critical",
                 "Status": "OPEN",
                 "Runbook": "RB-009",
-                "Created": "09:45 AM",
+                "Created": "Sample (09:45 AM)",
                 "Description": "5xx error rate spiked to 18.7% immediately after v2.14.0 release.",
                 "RootCause": "Bad deployment regression in payment-api v2.14.0",
+                "is_sample": True,
             },
             {
                 "ID": "INC-4588",
@@ -61,9 +68,10 @@ def initialize_state() -> None:
                 "Priority": "Critical",
                 "Status": "OPEN",
                 "Runbook": "RB-002",
-                "Created": "10:15 AM",
+                "Created": "Sample (10:15 AM)",
                 "Description": "FATAL: sorry, too many clients already (198/200 active).",
                 "RootCause": "Idle-in-transaction connections saturating pool",
+                "is_sample": True,
             },
             {
                 "ID": "INC-4587",
@@ -73,9 +81,10 @@ def initialize_state() -> None:
                 "Priority": "High",
                 "Status": "OPEN",
                 "Runbook": "RB-001",
-                "Created": "10:30 AM",
+                "Created": "Sample (10:30 AM)",
                 "Description": "OOM command not allowed when used memory > 'maxmemory' (96.4%).",
                 "RootCause": "Expired keys accumulating faster than active sweep",
+                "is_sample": True,
             },
         ],
         "logs": [
@@ -97,6 +106,13 @@ def initialize_state() -> None:
         ],
         "counter": 4590,
         "last_exec_result": None,
+        "last_approval_feedback": None,
+        "nav_page": "Command Center",
+        "selected_infra_service": None,
+        "last_health_check": None,
+        "agent_tool_filter": "ALL",
+        "audit_event_filter": "ALL",
+        "theme_choice": "Deep Ocean",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -109,14 +125,14 @@ pending_approvals = client.get_pending_approvals()
 
 
 # ---------------------------------------------------------
-# SIDEBAR & THEME
+# THEME & GLOBAL CSS (INJECTED BEFORE TOP NAV)
 # ---------------------------------------------------------
 
-page, theme_name, C = render_sidebar(
-    backend_online=client.backend_online,
-    pending_count=len(pending_approvals),
-)
-alt.themes.enable("none")
+theme_name = st.session_state.get("theme_choice", "Deep Ocean")
+if theme_name not in THEMES:
+    theme_name = "Deep Ocean"
+C = THEMES[theme_name]
+alt.theme.enable("none")
 
 
 # ---------------------------------------------------------
@@ -125,6 +141,7 @@ alt.themes.enable("none")
 
 st.markdown(
     f"""
+    <!-- theme:{theme_name} -->
     <style>
     @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap');
 
@@ -147,32 +164,54 @@ st.markdown(
         font-family: 'Inter', sans-serif;
     }}
 
-    .stApp {{
-        background: var(--bg);
-        color: var(--text);
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"] {{
+        background: {C["bg"]} !important;
+        color: {C["text"]} !important;
+    }}
+
+    [data-testid="stVerticalBlockBorderWrapper"] {{
+        background: {C["card"]} !important;
+        border: 1px solid {C["border"]} !important;
+        border-radius: 14px !important;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
     }}
 
     .block-container {{
-        padding-top: 2rem;
+        padding-top: 1.25rem;
         padding-bottom: 2.5rem;
-        max-width: 1320px;
+        max-width: 1380px;
     }}
 
     [data-testid="stHeader"] {{
         background: transparent;
+        height: 0.5rem;
     }}
 
-    [data-testid="stSidebar"] {{
-        background: var(--sidebar);
-        border-right: 1px solid var(--border);
+    [data-testid="stSidebar"], [data-testid="collapsedControl"] {{
+        display: none !important;
     }}
 
-    [data-testid="stSidebar"] > div:first-child {{
-        background: var(--sidebar);
+    .top-brand-area {{
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 2px 0;
     }}
 
-    [data-testid="stSidebar"] * {{
-        color: var(--text);
+    .top-status-pill {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--card2);
+        font-size: 11px;
+        font-weight: 650;
+        width: 100%;
     }}
 
     .brand-area {{
@@ -327,6 +366,7 @@ st.markdown(
         font-family: 'Outfit', sans-serif !important;
         font-size: 28px !important;
         font-weight: 700 !important;
+        font-variant-numeric: tabular-nums;
     }}
 
     [data-testid="stMetricDelta"] {{
@@ -449,18 +489,38 @@ st.markdown(
     }}
 
     .stButton > button {{
-        background: var(--accent);
-        color: {C["button_text"]};
-        border: 1px solid var(--accent);
-        border-radius: 9px;
+        border-radius: 10px;
         font-weight: 650;
         min-height: 38px;
-        transition: all .18s ease;
+        transition: all .22s cubic-bezier(.4, 0, .2, 1);
+    }}
+
+    .stButton > button[kind="primary"] {{
+        background: var(--accent) !important;
+        color: {C["button_text"]} !important;
+        border: 1px solid var(--accent) !important;
+        box-shadow: 0 4px 14px var(--accent-soft);
+    }}
+
+    .stButton > button[kind="primary"] p,
+    .stButton > button[kind="primary"] span {{
+        color: {C["button_text"]} !important;
+    }}
+
+    .stButton > button[kind="secondary"] {{
+        background: var(--card2) !important;
+        color: var(--text) !important;
+        border: 1px solid var(--border) !important;
+    }}
+
+    .stButton > button[kind="secondary"] p,
+    .stButton > button[kind="secondary"] span {{
+        color: var(--text) !important;
     }}
 
     .stButton > button:hover {{
-        filter: brightness(1.08);
-        border-color: var(--accent);
+        transform: translateY(-1px);
+        border-color: var(--accent) !important;
         box-shadow: 0 0 0 3px var(--accent-soft);
     }}
 
@@ -471,9 +531,66 @@ st.markdown(
         border-radius: 9px !important;
     }}
 
+    input::placeholder, textarea::placeholder {{
+        color: var(--muted) !important;
+        opacity: 0.9 !important;
+    }}
+
+    [data-baseweb="select"] span,
+    [data-baseweb="select"] input,
+    [data-baseweb="select"] svg {{
+        color: var(--text) !important;
+        fill: var(--text) !important;
+    }}
+
+    [data-baseweb="popover"],
+    [data-baseweb="menu"],
+    [role="listbox"],
+    [role="option"] {{
+        background: var(--card) !important;
+        color: var(--text) !important;
+    }}
+
+    [role="option"]:hover,
+    [aria-selected="true"][role="option"] {{
+        background: var(--accent-soft) !important;
+        color: var(--text) !important;
+    }}
+
     input:focus, textarea:focus {{
         border-color: var(--accent) !important;
         box-shadow: 0 0 0 2px var(--accent-soft) !important;
+    }}
+
+    .stMarkdown, .stMarkdown p, .stMarkdown li,
+    [data-testid="stWidgetLabel"] p,
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] summary p {{
+        color: var(--text) !important;
+    }}
+
+    [data-testid="stCaptionContainer"],
+    [data-testid="stCaptionContainer"] p {{
+        color: var(--muted) !important;
+    }}
+
+    code {{
+        background: var(--card2) !important;
+        color: var(--text) !important;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 1px 5px;
+    }}
+
+    [data-testid="stCode"], [data-testid="stCode"] pre {{
+        background: var(--card2) !important;
+        color: var(--text) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 9px !important;
+    }}
+
+    [data-testid="stAlert"] p, [data-testid="stAlert"] div {{
+        color: var(--text) !important;
     }}
 
     [data-testid="stDataFrame"] {{
@@ -483,9 +600,30 @@ st.markdown(
     }}
 
     [data-testid="stExpander"] {{
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: 12px;
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 12px !important;
+        overflow: hidden;
+    }}
+
+    [data-testid="stExpander"] details,
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] summary:focus,
+    [data-testid="stExpander"] summary:focus-visible,
+    [data-testid="stExpander"] details[open] > summary {{
+        background: var(--card) !important;
+        color: var(--text) !important;
+    }}
+
+    [data-testid="stExpander"] summary:hover,
+    [data-testid="stExpander"] details[open] > summary:hover {{
+        background: var(--card2) !important;
+        color: var(--text) !important;
+    }}
+
+    [data-testid="stExpander"] svg {{
+        fill: var(--text) !important;
+        color: var(--text) !important;
     }}
 
     [data-testid="stForm"] {{
@@ -509,6 +647,22 @@ st.markdown(
     </style>
     """,
     unsafe_allow_html=True,
+)
+
+
+def _handle_top_reset() -> None:
+    try:
+        client.reset_demo()
+        st.toast("Infrastructure & approval state reset to incident baseline.")
+        st.rerun()
+    except BackendAPIError as exc:
+        st.error(str(exc))
+
+
+page, theme_name, C = render_top_nav(
+    backend_online=client.backend_online,
+    pending_count=len(pending_approvals),
+    on_reset=_handle_top_reset,
 )
 
 
@@ -570,9 +724,10 @@ def style_chart(chart: alt.Chart) -> alt.Chart:
     return (
         chart.configure(background="transparent")
         .configure_view(strokeWidth=0)
+        .configure_title(color=C["text"], fontSize=13)
         .configure_axis(
-            labelColor=C["muted"],
-            titleColor=C["muted"],
+            labelColor=C["text"],
+            titleColor=C["text"],
             gridColor=C["border"],
             domainColor=C["border"],
             tickColor=C["border"],
@@ -581,7 +736,7 @@ def style_chart(chart: alt.Chart) -> alt.Chart:
         )
         .configure_legend(
             labelColor=C["text"],
-            titleColor=C["muted"],
+            titleColor=C["text"],
             labelFontSize=11,
         )
     )
@@ -592,22 +747,20 @@ def style_chart(chart: alt.Chart) -> alt.Chart:
 # ---------------------------------------------------------
 
 def render_trend_chart(incidents: list[dict]) -> None:
-    days = [(datetime.now() - timedelta(days=i)).strftime("%b %d") for i in range(6, -1, -1)]
-    resolved_count = sum(1 for item in incidents if item["Status"] == "RESOLVED")
-    df = pd.DataFrame(
-        {
-            "Day": days,
-            "Opened": [4, 6, 5, 8, 7, 6, max(len(incidents), 3)],
-            "Resolved": [3, 5, 5, 7, 6, 5, max(resolved_count, 2)],
-        }
-    ).melt("Day", var_name="Type", value_name="Count")
+    rows = compute_incident_trend(incidents)
+    if not rows:
+        st.info("No timestamped incident history yet. Create or trigger an incident to plot real trends.")
+        return
+
+    df = pd.DataFrame(rows)
+    days = list(dict.fromkeys(r["Day"] for r in rows))
 
     chart = (
         alt.Chart(df)
         .mark_area(line={"size": 2.2}, opacity=0.18, point=True)
         .encode(
             x=alt.X("Day:N", sort=days, title=None),
-            y=alt.Y("Count:Q", title=None),
+            y=alt.Y("Count:Q", title=None, axis=alt.Axis(tickMinStep=1, format="d")),
             color=alt.Color(
                 "Type:N",
                 scale=alt.Scale(domain=["Opened", "Resolved"], range=[C["accent"], C["success"]]),
@@ -617,7 +770,7 @@ def render_trend_chart(incidents: list[dict]) -> None:
         )
         .properties(height=230)
     )
-    st.altair_chart(style_chart(chart), use_container_width=True)
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
 def render_priority_donut(incidents: list[dict]) -> None:
@@ -647,7 +800,7 @@ def render_priority_donut(incidents: list[dict]) -> None:
         )
         .properties(height=230)
     )
-    st.altair_chart(style_chart(chart), use_container_width=True)
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
 def render_category_bar(incidents: list[dict]) -> None:
@@ -661,14 +814,14 @@ def render_category_bar(incidents: list[dict]) -> None:
         alt.Chart(grouped)
         .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, size=20)
         .encode(
-            x=alt.X("Count:Q", title=None),
+            x=alt.X("Count:Q", title=None, axis=alt.Axis(tickMinStep=1, format="d")),
             y=alt.Y("Category:N", sort="-x", title=None),
             color=alt.value(C["accent"]),
             tooltip=["Category", "Count"],
         )
         .properties(height=230)
     )
-    st.altair_chart(style_chart(chart), use_container_width=True)
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
 def render_status_donut(incidents: list[dict]) -> None:
@@ -680,14 +833,32 @@ def render_status_donut(incidents: list[dict]) -> None:
     grouped = df.groupby("Status").size().reset_index(name="Count")
     chart = (
         alt.Chart(grouped)
-        .mark_arc(innerRadius=54, outerRadius=86, cornerRadius=4)
+        .mark_arc(innerRadius=54, outerRadius=86, cornerRadius=4, stroke=C["card"], strokeWidth=2)
         .encode(
             theta=alt.Theta("Count:Q"),
             color=alt.Color(
                 "Status:N",
                 scale=alt.Scale(
-                    domain=["OPEN", "AWAITING_APPROVAL", "RESOLVED", "ESCALATED", "INVESTIGATING"],
-                    range=[C["accent"], C["warning"], C["success"], C["danger"], C["chart2"]],
+                    domain=[
+                        "OPEN",
+                        "IN_PROGRESS",
+                        "AWAITING_APPROVAL",
+                        "RESOLVED",
+                        "REJECTED",
+                        "FAILED",
+                        "INVESTIGATING",
+                        "ESCALATED",
+                    ],
+                    range=[
+                        "#3B82F6",  # OPEN - Vivid Blue
+                        "#8B5CF6",  # IN_PROGRESS - Violet
+                        "#F59E0B",  # AWAITING_APPROVAL - Amber
+                        "#10B981",  # RESOLVED - Emerald
+                        "#EF4444",  # REJECTED - Crimson
+                        "#991B1B",  # FAILED - Dark Red
+                        "#06B6D4",  # INVESTIGATING - Cyan
+                        "#EC4899",  # ESCALATED - Magenta
+                    ],
                 ),
                 legend=alt.Legend(orient="right", title=None),
             ),
@@ -695,7 +866,7 @@ def render_status_donut(incidents: list[dict]) -> None:
         )
         .properties(height=230)
     )
-    st.altair_chart(style_chart(chart), use_container_width=True)
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
 # ---------------------------------------------------------
@@ -703,18 +874,14 @@ def render_status_donut(incidents: list[dict]) -> None:
 # ---------------------------------------------------------
 
 def show_command_center() -> None:
-    top_left, top_right = st.columns([4, 1], vertical_alignment="center")
-    with top_left:
-        header(
-            "OPERATIONS / OVERVIEW",
-            "SENTINEL AI Command Center",
-            "Real-time incident triage, RAG runbook matching, and autonomous remediation status.",
-        )
-    with top_right:
-        if st.button("Reset Demo Infra", use_container_width=True):
-            client.reset_demo()
-            st.toast("Infrastructure & approval state reset to incident baseline.")
-            st.rerun()
+    header(
+        "OPERATIONS / OVERVIEW",
+        "SENTINEL AI Command Center",
+        "Real-time incident triage, RAG runbook matching, and autonomous remediation status.",
+    )
+
+    if client.last_error:
+        st.error(client.last_error)
 
     incidents = client.get_tickets()
     infra = client.get_infra()
@@ -735,21 +902,58 @@ def show_command_center() -> None:
         ]
     )
 
+    k1, k2, k3, k4 = st.columns(4, gap="medium")
+    with k1:
+        if st.button("View All Incidents →", key="kpi_all_inc", width="stretch"):
+            st.session_state["filter_status"] = "All"
+            st.session_state["nav_page"] = "Incidents"
+            st.rerun()
+    with k2:
+        if st.button("Review Approvals →", key="kpi_approvals", width="stretch"):
+            st.session_state["nav_page"] = "Audit & Approvals"
+            st.rerun()
+    with k3:
+        if st.button("Filter Resolved →", key="kpi_resolved", width="stretch"):
+            st.session_state["filter_status"] = "RESOLVED"
+            st.session_state["nav_page"] = "Incidents"
+            st.rerun()
+    with k4:
+        if st.button("Inspect Tools & Health →", key="kpi_tools", width="stretch"):
+            st.session_state["nav_page"] = "Agent Monitor"
+            st.rerun()
+
     st.markdown(
         f"""
         <div class="announcement">
-            <strong>● Autonomous SRE Pipeline Active</strong> &nbsp;·&nbsp;
-            {len(infra)} monitored services, 10 SRE runbooks indexed, and human-in-the-loop gating enabled for HIGH-risk actions.
+            <strong>● Autonomous SRE Pipeline (Simulated In-Memory Infrastructure)</strong><br/>
+            <span style="color:var(--muted); font-size:12px;">
+                <strong>1.</strong> Alert Ingested &nbsp;→&nbsp;
+                <strong>2.</strong> AI Triage &amp; Hybrid RAG ({len(client.get_runbooks())} Runbooks) &nbsp;→&nbsp;
+                <strong>3.</strong> Risk Gate (LOW/MED auto-run · HIGH/UNKNOWN pause) &nbsp;→&nbsp;
+                <strong>4.</strong> SafeExecutor &amp; Metric Verification &nbsp;→&nbsp;
+                <strong>5.</strong> Immutable Audit Log
+            </span>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
+    with st.expander("How SENTINEL AI works (30-second walkthrough)", expanded=False):
+        st.markdown(
+            """
+            1. **Auto-Remediation (`LOW`/`MEDIUM` Risk):** Open **Incidents** and click **Redis OOM (LOW)**.
+               RAG matches `RB-001`, `SafeExecutor` purges expired keys, and `verify_remediation()` confirms `redis-cache` is `HEALTHY`.
+            2. **Human-in-the-Loop Gate (`HIGH` Risk):** Click **Payment Rollback (HIGH)**.
+               RAG matches `RB-009` (`rollback_deployment`), which pauses at `AWAITING_APPROVAL` with a SHA-256 `plan_hash`.
+            3. **Approve & Verify:** Open **Audit & Approvals**, inspect the exact parameters & `plan_hash`, and click **Approve & Execute** to recover `payment-api` and record the immutable audit event.
+            """
+        )
+
     # Balanced 2x2 Analytics Grid
     r1_left, r1_right = st.columns([1.35, 1], gap="medium")
     with r1_left:
         with st.container(border=True):
-            section("Incident activity", "7-day opened vs. resolved incident volume")
+            section("Incident activity", "Real incident counts grouped by stored ISO timestamp")
             render_trend_chart(incidents)
     with r1_right:
         with st.container(border=True):
@@ -767,45 +971,120 @@ def show_command_center() -> None:
             render_status_donut(incidents)
 
     # Live Infrastructure Health Grid (10 services in 2 neat rows of 5)
-    section("Live infrastructure telemetry", "Deterministic INFRA_STATE across all 10 production services.")
-    service_items = list(infra.items())
-    for row_start in range(0, len(service_items), 5):
-        cols = st.columns(5, gap="small")
-        for col, (svc_name, metrics) in zip(cols, service_items[row_start : row_start + 5]):
-            with col:
-                st.markdown(
-                    f"""
-                    <div class="infra-card">
-                        <div>
-                            <div class="infra-service">{svc_name}</div>
-                            <div class="infra-metric">{primary_service_metric(metrics)}</div>
+    with st.container(border=True):
+        section("Live infrastructure telemetry", "Click Inspect on any service card to view live metrics or trigger diagnostics.")
+        service_items = list(infra.items())
+        for row_start in range(0, len(service_items), 5):
+            cols = st.columns(5, gap="small")
+            for col, (svc_name, metrics) in zip(cols, service_items[row_start : row_start + 5]):
+                with col:
+                    st.markdown(
+                        f"""
+                        <div class="infra-card">
+                            <div>
+                                <div class="infra-service">{svc_name}</div>
+                                <div class="infra-metric">{primary_service_metric(metrics)}</div>
+                            </div>
+                            <div style="margin-top:8px;">{status_badge(metrics.get("status", "UNKNOWN"))}</div>
                         </div>
-                        <div style="margin-top:8px;">{status_badge(metrics.get("status", "UNKNOWN"))}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    if st.button("Inspect", key=f"inspect_svc_{svc_name}", width="stretch"):
+                        st.session_state["selected_infra_service"] = svc_name
+                        st.rerun()
+
+    selected_svc = st.session_state.get("selected_infra_service")
+    if selected_svc and selected_svc in infra:
+        svc_metrics = infra[selected_svc]
+        with st.container(border=True):
+            s_top1, s_top2 = st.columns([4, 1])
+            s_top1.markdown(
+                f"### Service Inspector: `{selected_svc}` &nbsp; {status_badge(svc_metrics.get('status', 'UNKNOWN'))}",
+                unsafe_allow_html=True,
+            )
+            if s_top2.button("Close", key="close_svc_inspector", width="stretch"):
+                st.session_state["selected_infra_service"] = None
+                st.rerun()
+
+            if svc_metrics.get("error_message"):
+                st.error(svc_metrics["error_message"])
+            st.json(svc_metrics)
+
+            sa, sb = st.columns(2, gap="small")
+            with sa:
+                if st.button(f"Run Health Check ({selected_svc})", key="svc_health_btn", width="stretch"):
+                    try:
+                        res = client.run_tool("check_service_health", {"service": selected_svc})
+                        st.session_state.last_exec_result = res
+                        st.session_state["last_health_check"] = res
+                    except BackendAPIError as exc:
+                        st.error(str(exc))
+            with sb:
+                if st.button(f"Triage & Remediate ({selected_svc})", key="svc_triage_btn", width="stretch"):
+                    try:
+                        err_desc = svc_metrics.get("error_message") or f"Service degradation on {selected_svc}"
+                        out = client.create_and_triage_incident(
+                            title=f"{selected_svc} incident",
+                            description=err_desc,
+                            service=selected_svc,
+                            severity="HIGH",
+                            auto_execute=True,
+                        )
+                        st.session_state.last_exec_result = out.get("execution")
+                        st.session_state["nav_page"] = "Incidents"
+                        st.rerun()
+                    except BackendAPIError as exc:
+                        st.error(str(exc))
+
+            hc = st.session_state.get("last_health_check")
+            if hc and (hc.get("params") or {}).get("service") == selected_svc:
+                tr = hc.get("tool_result") or {}
+                snap = tr.get("metrics") or svc_metrics
+                hc_status = snap.get("status", "UNKNOWN")
+                if hc_status == "HEALTHY":
+                    st.success(f"**Diagnostic Result:** {tr.get('message', 'Service is HEALTHY.')}")
+                else:
+                    st.warning(
+                        f"**Diagnostic Result:** {tr.get('message', f'{selected_svc} is {hc_status}.')} "
+                        f"Click **Triage & Remediate ({selected_svc})** to match a runbook and fix it."
+                    )
+                if snap.get("recent_logs"):
+                    st.markdown("**Recent Pod / Service Logs:**")
+                    st.code("\n".join(snap["recent_logs"]), language="text")
 
     bottom_left, bottom_right = st.columns([1.4, 1], gap="medium")
     with bottom_left:
-        section("Live incident queue", "Most recently ingested incidents.")
-        render_incident_table(incidents[:6])
+        with st.container(border=True):
+            section("Live incident queue", "Click any row to inspect & remediate that ticket.")
+            clicked_cc = render_incident_table(incidents[:6], key="cc_incident_table")
+            if clicked_cc:
+                st.session_state["selected_ticket_id"] = clicked_cc
+                st.session_state["nav_page"] = "Incidents"
+                st.rerun()
     with bottom_right:
-        section("Recent agent activity", "Latest triage, execution, and approval events.")
-        if st.session_state.logs:
-            for log in st.session_state.logs[:4]:
-                st.markdown(
-                    f"""
-                    <div class="content-card">
-                        <div class="incident-id">{log["type"]}</div>
-                        <div class="card-title">{log["message"]}</div>
-                        <div class="event-time">{log["time"]}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-        else:
-            st.info("No recent agent activity.")
+        with st.container(border=True):
+            section("Recent agent activity", "Latest triage, execution, and approval events.")
+            if st.session_state.logs:
+                for log in st.session_state.logs[:4]:
+                    st.markdown(
+                        f"""
+                        <div class="content-card">
+                            <div class="incident-id">{log["type"]}</div>
+                            <div class="card-title">{log["message"]}</div>
+                            <div class="event-time">{log["time"]}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+            else:
+                st.info("No recent agent activity.")
+
+
+def _clear_incident_filters() -> None:
+    st.session_state["filter_search"] = ""
+    st.session_state["filter_status"] = "All"
+    st.session_state["filter_severity"] = "All"
 
 
 def show_incidents() -> None:
@@ -850,30 +1129,44 @@ def show_incidents() -> None:
     p_cols = st.columns(len(presets), gap="small")
     for col, (label, title, desc, svc, sev) in zip(p_cols, presets):
         with col:
-            if st.button(label, use_container_width=True, key=f"preset_{svc}"):
-                outcome = client.create_and_triage_incident(
-                    title=title,
-                    description=desc,
-                    service=svc,
-                    severity=sev,
-                    auto_execute=True,
-                )
-                st.session_state.last_exec_result = outcome.get("execution")
-                st.rerun()
+            if st.button(label, width="stretch", key=f"preset_{svc}"):
+                try:
+                    outcome = client.create_and_triage_incident(
+                        title=title,
+                        description=desc,
+                        service=svc,
+                        severity=sev,
+                        auto_execute=True,
+                    )
+                    st.session_state.last_exec_result = outcome.get("execution")
+                    st.session_state["selected_ticket_id"] = outcome["ticket"]["ID"]
+                    st.rerun()
+                except BackendAPIError as exc:
+                    st.error(str(exc))
 
     if st.session_state.get("last_exec_result"):
         exec_res = st.session_state.last_exec_result
         status = exec_res.get("status", "EXECUTED")
+        verification = exec_res.get("verification") or {}
         if status == "EXECUTED":
             st.success(
-                f"Auto-remediated via `{exec_res.get('tool')}` — verification passed: "
-                f"{(exec_res.get('verification') or {}).get('verified', True)}"
+                f"**Auto-remediated via `{exec_res.get('tool')}`** "
+                f"(Risk: `{exec_res.get('risk_level', 'LOW')}`) — "
+                f"Post-remediation verification passed: `{verification.get('verified', True)}`"
             )
+            if verification.get("checks_passed"):
+                st.caption("Verified checks: " + " · ".join(verification["checks_passed"]))
         elif status == "AWAITING_APPROVAL":
             apr = exec_res.get("approval") or {}
             st.warning(
-                f"HIGH-risk action `{exec_res.get('tool')}` paused for human approval "
-                f"(`{apr.get('approval_id')}`). Review it in **Audit & Approvals**."
+                f"**Human-in-the-Loop Gate Triggered:** `{exec_res.get('tool')}` paused at "
+                f"`AWAITING_APPROVAL` (`{apr.get('approval_id')}`, `plan_hash={apr.get('plan_hash', 'n/a')}`). "
+                f"Review and approve or reject it in **Audit & Approvals**."
+            )
+        elif status == "REJECTED":
+            st.error(
+                f"**Action Rejected:** `{exec_res.get('tool')}` was blocked by operator review. "
+                f"No infrastructure changes were applied."
             )
 
     with st.expander("＋  Submit a custom incident"):
@@ -892,53 +1185,89 @@ def show_incidents() -> None:
             with c3:
                 auto_exec = st.checkbox("Auto-execute matched runbook", value=True)
 
-            if st.form_submit_button("Ingest & Triage Incident", use_container_width=True):
+            if st.form_submit_button("Ingest & Triage Incident", width="stretch"):
                 if not title.strip():
                     st.error("Please enter an incident title.")
                 else:
-                    outcome = client.create_and_triage_incident(
-                        title=title.strip(),
-                        description=description.strip() or title.strip(),
-                        service=None if svc_choice == "Auto-detect via RAG" else svc_choice,
-                        severity=severity,
-                        auto_execute=auto_exec,
-                    )
-                    st.session_state.last_exec_result = outcome.get("execution")
-                    st.rerun()
+                    try:
+                        outcome = client.create_and_triage_incident(
+                            title=title.strip(),
+                            description=description.strip() or title.strip(),
+                            service=None if svc_choice == "Auto-detect via RAG" else svc_choice,
+                            severity=severity,
+                            auto_execute=auto_exec,
+                        )
+                        st.session_state.last_exec_result = outcome.get("execution")
+                        st.session_state["selected_ticket_id"] = outcome["ticket"]["ID"]
+                        st.rerun()
+                    except BackendAPIError as exc:
+                        st.error(str(exc))
 
-    section("Filter incidents")
-    f1, f2, f3 = st.columns(3, gap="medium")
-    with f1:
-        search = st.text_input("Search", placeholder="Ticket ID, title, or service")
-    with f2:
-        status_filter = st.selectbox(
-            "Status",
-            ["All", "OPEN", "AWAITING_APPROVAL", "RESOLVED", "ESCALATED", "INVESTIGATING"],
-        )
-    with f3:
-        priority_filter = st.selectbox("Severity", ["All", "Critical", "High", "Medium", "Low"])
+    with st.container(border=True):
+        section("Filter incidents")
+        f1, f2, f3, f4 = st.columns([2.0, 1.2, 1.2, 0.8], gap="medium", vertical_alignment="bottom")
+        with f1:
+            search = st.text_input(
+                "Search",
+                placeholder="Ticket ID, title, service, runbook, or description",
+                key="filter_search",
+            )
+        with f2:
+            status_filter = st.selectbox(
+                "Status",
+                [
+                    "All",
+                    "OPEN",
+                    "IN_PROGRESS",
+                    "AWAITING_APPROVAL",
+                    "RESOLVED",
+                    "REJECTED",
+                    "FAILED",
+                    "INVESTIGATING",
+                    "ESCALATED",
+                ],
+                key="filter_status",
+            )
+        with f3:
+            priority_filter = st.selectbox(
+                "Severity",
+                ["All", "Critical", "High", "Medium", "Low"],
+                key="filter_severity",
+            )
+        with f4:
+            st.button(
+                "Clear Filters",
+                key="clear_inc_filters",
+                width="stretch",
+                type="secondary",
+                on_click=_clear_incident_filters,
+            )
 
     tickets = client.get_tickets()
-    filtered = [
-        t
-        for t in tickets
-        if (
-            not search
-            or search.lower() in t["ID"].lower()
-            or search.lower() in t["Title"].lower()
-            or search.lower() in t["Service"].lower()
-        )
-        and (status_filter == "All" or t["Status"] == status_filter)
-        and (priority_filter == "All" or t["Priority"] == priority_filter)
-    ]
+    filtered = filter_incidents(
+        tickets,
+        search=search,
+        status=status_filter,
+        severity=priority_filter,
+    )
 
-    section(f"Incident queue · {len(filtered)}")
-    render_incident_table(filtered)
+    section(f"Incident queue · {len(filtered)}", "Click any row to load it into the inspector below.")
+    clicked_inc = render_incident_table(filtered, key="inc_queue_table")
+    if clicked_inc:
+        st.session_state["selected_ticket_id"] = clicked_inc
 
     if filtered:
         section("Inspect & remediate ticket")
         choices = {f'{item["ID"]} — {item["Title"]} ({item["Service"]})': item for item in filtered}
-        selected_label = st.selectbox("Select ticket", list(choices.keys()))
+        choice_keys = list(choices.keys())
+        target_tid = st.session_state.get("selected_ticket_id")
+        default_idx = 0
+        if target_tid:
+            for idx, label in enumerate(choice_keys):
+                if choices[label]["ID"] == target_tid:
+                    default_idx = idx
+                    break
+        selected_label = st.selectbox("Select ticket", choice_keys, index=default_idx)
         selected = choices[selected_label]
 
         with st.container(border=True):
@@ -956,6 +1285,100 @@ def show_incidents() -> None:
             m4.markdown(f"**Runbook:** `{selected['Runbook']}`")
 
             st.write(selected.get("Description") or "No description provided.")
+
+            if selected["Status"] == "AWAITING_APPROVAL":
+                st.warning("This ticket is paused at `AWAITING_APPROVAL`. Open **Audit & Approvals** to approve or reject the pending action.")
+            elif selected["Status"] == "REJECTED":
+                st.error("Remediation was **REJECTED** by an operator. Infrastructure state was left unchanged; manual SRE intervention required.")
+            elif selected["Status"] == "RESOLVED":
+                st.success("Incident resolved and verified healthy against `INFRA_STATE`.")
+
+            if selected.get("Runbook") and selected["Runbook"] != "—":
+                rb = client.get_runbook(selected["Runbook"])
+            else:
+                rb = None
+
+            infra_map = client.get_infra()
+            svc_state = infra_map.get(selected["Service"])
+            ctx = build_incident_context_and_options(
+                ticket=selected,
+                runbook=rb,
+                service_state=svc_state,
+                tool_registry=TOOL_REGISTRY,
+            )
+
+            ctx_left, ctx_right = st.columns([1.15, 1], gap="medium")
+            with ctx_left:
+                st.markdown("#### Error Context & Telemetry")
+                st.markdown(f"**Root Cause:** {ctx['root_cause']}")
+                if ctx["telemetry"]:
+                    tel = ctx["telemetry"]
+                    st.markdown(
+                        f"**Live Service Telemetry (`{ctx['service']}`):** "
+                        f"{status_badge(tel.get('status', 'UNKNOWN'))} &nbsp; `{primary_service_metric(tel)}`",
+                        unsafe_allow_html=True,
+                    )
+                    if tel.get("error_message"):
+                        st.code(tel["error_message"], language="text")
+                if ctx["symptoms"]:
+                    st.markdown("**Matching Symptoms:**")
+                    for sym in ctx["symptoms"]:
+                        st.markdown(f"- {sym}")
+                if ctx["verification_criteria"]:
+                    with st.expander("Recovery & verification criteria", expanded=False):
+                        st.markdown(ctx["verification_criteria"])
+
+            with ctx_right:
+                st.markdown("#### Possible Remediation Approaches")
+                if ctx["options"]:
+                    for opt in ctx["options"]:
+                        with st.container(border=True):
+                            o1, o2 = st.columns([3, 1])
+                            o1.markdown(f"**`{opt['tool_name']}`** · *{opt['tier_label']}*")
+                            o2.markdown(status_badge(opt["risk_level"]), unsafe_allow_html=True)
+                            st.caption(f"{opt['description']}  |  Params: `{opt['params']}`")
+                            if st.button(
+                                f"Run {opt['tool_name']}",
+                                key=f"opt_{selected['ID']}_{opt['tool_name']}",
+                                width="stretch",
+                            ):
+                                try:
+                                    res = client.run_tool(
+                                        opt["tool_name"],
+                                        opt["params"],
+                                        ticket_id=selected["ID"],
+                                    )
+                                    st.session_state.last_exec_result = res
+                                    if not client._use_backend() and opt["is_remediation"]:
+                                        for item in st.session_state.incidents:
+                                            if item.get("ID") == selected["ID"]:
+                                                item["Status"] = (
+                                                    "RESOLVED"
+                                                    if res["status"] == "EXECUTED"
+                                                    else res["status"]
+                                                )
+                                    st.rerun()
+                                except BackendAPIError as exc:
+                                    st.error(str(exc))
+                else:
+                    st.info("No automated approaches mapped for this ticket yet.")
+
+
+_TOOL_DEFAULT_SERVICE = {
+    "flush_redis_expired_keys": "redis-cache",
+    "scale_redis_memory": "redis-cache",
+    "reset_db_connection_pool": "postgres-primary",
+    "restart_service": "api-gateway",
+    "check_pod_logs": "checkout-service",
+    "restart_k8s_pod": "checkout-service",
+    "renew_ssl_certificate": "ingress-tls",
+    "clear_temp_logs": "log-storage-node",
+    "prune_disk_archives": "log-storage-node",
+    "rebalance_kafka_consumers": "kafka-orders-consumer",
+    "scale_service_replicas": "auth-service",
+    "rollback_deployment": "payment-api",
+    "flush_dns_cache": "coredns",
+}
 
 
 def show_agent_monitor() -> None:
@@ -979,6 +1402,35 @@ def show_agent_monitor() -> None:
         ]
     )
 
+    tool_filter = st.session_state.get("agent_tool_filter", "ALL")
+    am1, am2, am3, am4 = st.columns(4, gap="medium")
+    with am1:
+        if st.button("Inspect Infra Grid →", key="am_kpi_infra", width="stretch", type="secondary"):
+            st.session_state["nav_page"] = "Command Center"
+            st.rerun()
+    with am2:
+        if st.button(
+            "Show All Tools",
+            key="am_kpi_all_tools",
+            width="stretch",
+            type="primary" if tool_filter == "ALL" else "secondary",
+        ):
+            st.session_state["agent_tool_filter"] = "ALL"
+            st.rerun()
+    with am3:
+        if st.button(
+            "Filter HIGH-Risk Tools",
+            key="am_kpi_high_tools",
+            width="stretch",
+            type="primary" if tool_filter == "HIGH" else "secondary",
+        ):
+            st.session_state["agent_tool_filter"] = "HIGH"
+            st.rerun()
+    with am4:
+        if st.button("View Audit Trail →", key="am_kpi_audit", width="stretch", type="secondary"):
+            st.session_state["nav_page"] = "Audit & Approvals"
+            st.rerun()
+
     left, right = st.columns([1.2, 1], gap="medium")
     with left:
         section("Interactive tool runner", "Execute any registered tool through SafeExecutor.")
@@ -989,28 +1441,53 @@ def show_agent_monitor() -> None:
             st.caption(
                 f"{tool_meta['description']}  |  Risk: **{tool_meta['risk_level']}**"
             )
-            target_service = st.selectbox("Target service", sorted(infra.keys()), key="runner_svc")
-            if st.button("Execute Tool via SafeExecutor", use_container_width=True):
-                res = client.run_tool(selected_tool, {"service": target_service})
-                st.session_state.last_exec_result = res
-                if res["status"] == "EXECUTED":
-                    st.success(f"Executed `{selected_tool}` on `{target_service}`.")
-                elif res["status"] == "AWAITING_APPROVAL":
-                    st.warning(
-                        f"Paused for approval: `{(res.get('approval') or {}).get('approval_id')}`"
-                    )
-                else:
-                    st.error(res.get("error", "Execution failed"))
+            sorted_svcs = sorted(infra.keys())
+            default_svc = _TOOL_DEFAULT_SERVICE.get(selected_tool, sorted_svcs[0])
+            default_idx = sorted_svcs.index(default_svc) if default_svc in sorted_svcs else 0
+            target_service = st.selectbox("Target service", sorted_svcs, index=default_idx, key="runner_svc")
+            if st.button("Execute Tool via SafeExecutor", width="stretch"):
+                try:
+                    res = client.run_tool(selected_tool, {"service": target_service})
+                    st.session_state.last_exec_result = res
+                    if res["status"] == "EXECUTED":
+                        st.success(f"Executed `{selected_tool}` on `{target_service}`.")
+                    elif res["status"] == "AWAITING_APPROVAL":
+                        st.warning(
+                            f"Paused for approval: `{(res.get('approval') or {}).get('approval_id')}`"
+                        )
+                    else:
+                        st.error(res.get("error", "Execution failed"))
+                except BackendAPIError as exc:
+                    st.error(str(exc))
 
     with right:
         section("Last execution output", "Structured payload, verification & step log.")
         with st.container(border=True):
-            if st.session_state.get("last_exec_result"):
-                st.json(st.session_state.last_exec_result)
+            last_res = st.session_state.get("last_exec_result")
+            if last_res:
+                st.markdown(
+                    f"**Tool:** `{last_res.get('tool')}` &nbsp;|&nbsp; "
+                    f"**Status:** {status_badge(last_res.get('status', 'UNKNOWN'))}",
+                    unsafe_allow_html=True,
+                )
+                ver = last_res.get("verification") or {}
+                if ver.get("checks_passed"):
+                    st.success("Verified: " + " · ".join(ver["checks_passed"]))
+                if ver.get("checks_failed"):
+                    st.error("Failed checks: " + " · ".join(ver["checks_failed"]))
+                with st.expander("Inspect raw execution JSON", expanded=False):
+                    st.json(last_res)
             else:
                 st.info("Run a tool or trigger an incident to inspect execution telemetry.")
 
-    section("Registered tools (`TOOL_REGISTRY`)")
+    tool_filter = st.session_state.get("agent_tool_filter", "ALL")
+    visible_tools = [
+        t for t in tools if tool_filter == "ALL" or t.get("risk_level") == tool_filter
+    ]
+    section(
+        f"Registered tools (`TOOL_REGISTRY` · {len(visible_tools)})",
+        f"Active filter: {tool_filter}",
+    )
     tools_df = pd.DataFrame(
         [
             {
@@ -1019,10 +1496,10 @@ def show_agent_monitor() -> None:
                 "Type": "Remediation" if t.get("is_remediation") else "Diagnostic",
                 "Description": t["description"],
             }
-            for t in tools
+            for t in visible_tools
         ]
     )
-    st.dataframe(tools_df, use_container_width=True, hide_index=True)
+    st.dataframe(tools_df, width="stretch", hide_index=True)
 
 
 def show_runbooks() -> None:
@@ -1076,6 +1553,14 @@ def show_audit_approvals() -> None:
     approved_count = sum(1 for e in audit_entries if e.get("event") == "APPROVAL_GRANTED")
     rejected_count = sum(1 for e in audit_entries if e.get("event") == "APPROVAL_REJECTED")
 
+    feedback = st.session_state.get("last_approval_feedback")
+    if feedback:
+        if feedback["type"] == "success":
+            st.success(feedback["message"])
+        else:
+            st.warning(feedback["message"])
+        st.session_state.last_approval_feedback = None
+
     render_metrics(
         [
             {"label": "PENDING APPROVALS", "value": len(pending), "delta": "HIGH-risk queue"},
@@ -1085,6 +1570,45 @@ def show_audit_approvals() -> None:
         ]
     )
 
+    audit_filter = st.session_state.get("audit_event_filter", "ALL")
+    au1, au2, au3, au4 = st.columns(4, gap="medium")
+    with au1:
+        if st.button(
+            "Filter Requested",
+            key="au_kpi_req",
+            width="stretch",
+            type="primary" if audit_filter == "APPROVAL_REQUESTED" else "secondary",
+        ):
+            st.session_state["audit_event_filter"] = "APPROVAL_REQUESTED"
+            st.rerun()
+    with au2:
+        if st.button(
+            "Filter Approved",
+            key="au_kpi_app",
+            width="stretch",
+            type="primary" if audit_filter == "APPROVAL_GRANTED" else "secondary",
+        ):
+            st.session_state["audit_event_filter"] = "APPROVAL_GRANTED"
+            st.rerun()
+    with au3:
+        if st.button(
+            "Filter Rejected",
+            key="au_kpi_rej",
+            width="stretch",
+            type="primary" if audit_filter == "APPROVAL_REJECTED" else "secondary",
+        ):
+            st.session_state["audit_event_filter"] = "APPROVAL_REJECTED"
+            st.rerun()
+    with au4:
+        if st.button(
+            "Show All Events",
+            key="au_kpi_all",
+            width="stretch",
+            type="primary" if audit_filter == "ALL" else "secondary",
+        ):
+            st.session_state["audit_event_filter"] = "ALL"
+            st.rerun()
+
     section("Pending HIGH-risk approvals")
     if pending:
         for req in pending:
@@ -1093,31 +1617,109 @@ def show_audit_approvals() -> None:
                 c1, c2 = st.columns([3, 1])
                 with c1:
                     st.markdown(f'<div class="incident-id">{aid} · Ticket {req["ticket_id"]}</div>', unsafe_allow_html=True)
-                    st.markdown(f"**Tool:** `{req['tool_name']}` &nbsp;|&nbsp; **Params:** `{req.get('params')}`")
-                    st.caption(req.get("reason", "HIGH-risk action awaiting operator confirmation."))
+                    params = req.get("params") or {}
+                    target_svc = params.get("service", "n/a")
+                    st.markdown(
+                        f"**Tool:** `{req['tool_name']}` &nbsp;|&nbsp; **Service:** `{target_svc}` "
+                        f"&nbsp;|&nbsp; **Risk:** `{req.get('risk_level', 'HIGH')}`"
+                    )
+                    st.markdown(f"**Parameters:** `{params}`")
+                    if req.get("plan_hash"):
+                        st.markdown(f"**Plan Snapshot Hash:** `{req['plan_hash']}`")
+                    st.caption(
+                        req.get("reason", "Action awaiting human review before execution.")
+                        + " Approval is SHA-256 bound to these exact parameters; any change or replay is blocked."
+                    )
                 with c2:
                     st.markdown(status_badge(req.get("status", "PENDING")), unsafe_allow_html=True)
 
+                n_col1, n_col2 = st.columns([1, 2], gap="small")
+                with n_col1:
+                    reviewer_name = st.text_input(
+                        "Reviewer", value="sre-oncall", key=f"rev_{aid}"
+                    )
+                with n_col2:
+                    decision_note = st.text_input(
+                        "Decision note / reason",
+                        value="",
+                        placeholder="Optional operator justification for audit log...",
+                        key=f"note_{aid}",
+                    )
+
                 b1, b2 = st.columns(2, gap="small")
                 with b1:
-                    if st.button(f"Approve & Execute ({aid})", key=f"approve_{aid}", use_container_width=True):
-                        res = client.approve_and_execute(aid)
-                        st.session_state.last_exec_result = res
-                        st.success(f"{aid} approved and executed (status={res.get('status')}).")
-                        st.rerun()
+                    if st.button(f"Approve & Execute ({aid})", key=f"approve_{aid}", width="stretch", type="primary"):
+                        try:
+                            res = client.approve_and_execute(
+                                aid,
+                                reviewer=reviewer_name.strip() or "sre-oncall",
+                                comment=decision_note.strip() or "Approved in UI",
+                            )
+                            st.session_state.last_exec_result = res
+                            st.session_state.last_approval_feedback = {
+                                "type": "success",
+                                "message": (
+                                    f"**Approved & Executed ({aid}):** `{req['tool_name']}` ran on "
+                                    f"`{target_svc}` (status=`{res.get('status')}`). "
+                                    f"Post-remediation verification confirmed recovery and logged to the Audit Trail."
+                                ),
+                            }
+                            st.rerun()
+                        except BackendAPIError as exc:
+                            st.error(str(exc))
                 with b2:
-                    if st.button(f"Reject ({aid})", key=f"reject_{aid}", use_container_width=True):
-                        client.reject(aid)
-                        st.warning(f"{aid} rejected and blocked.")
-                        st.rerun()
+                    if st.button(f"Reject ({aid})", key=f"reject_{aid}", width="stretch", type="secondary"):
+                        try:
+                            reason_text = decision_note.strip() or "Rejected by operator in UI"
+                            client.reject(
+                                aid,
+                                reviewer=reviewer_name.strip() or "sre-oncall",
+                                reason=reason_text,
+                            )
+                            st.session_state.last_exec_result = {
+                                "status": "REJECTED",
+                                "tool": req["tool_name"],
+                                "params": params,
+                                "approval": {**req, "status": "REJECTED"},
+                            }
+                            st.session_state.last_approval_feedback = {
+                                "type": "warning",
+                                "message": (
+                                    f"**Blocked & Escalated ({aid}):** `{req['tool_name']}` was **REJECTED** by "
+                                    f"`{reviewer_name.strip() or 'sre-oncall'}` ({reason_text}). "
+                                    f"Service `{target_svc}` was NOT modified and ticket `{req['ticket_id']}` is marked `REJECTED`."
+                                ),
+                            }
+                            st.rerun()
+                        except BackendAPIError as exc:
+                            st.error(str(exc))
     else:
-        st.info("No HIGH-risk actions awaiting approval. Trigger `Payment Rollback (HIGH)` in Incidents to test.")
+        st.info("No HIGH-risk actions awaiting approval. Trigger `Payment Rollback (HIGH)` in Incidents or use the quick test button below.")
+        if st.button("Trigger Sample HIGH-Risk Approval (Payment Rollback)", key="trigger_sample_apr", type="secondary"):
+            try:
+                out = client.create_and_triage_incident(
+                    title="Payment API 5xx regression v2.14.0",
+                    description="5xx error rate spiked to 18.7% immediately after v2.14.0 deployment",
+                    service="payment-api",
+                    severity="CRITICAL",
+                    auto_execute=True,
+                )
+                st.session_state.last_exec_result = out.get("execution")
+                st.rerun()
+            except BackendAPIError as exc:
+                st.error(str(exc))
 
-    section("Immutable approval audit log")
-    if audit_entries:
-        st.dataframe(pd.DataFrame(audit_entries), use_container_width=True, hide_index=True)
+    visible_audit = [
+        e for e in audit_entries if audit_filter == "ALL" or e.get("event") == audit_filter
+    ]
+    section(
+        f"Immutable approval audit log · {len(visible_audit)}",
+        f"Active filter: {audit_filter}",
+    )
+    if visible_audit:
+        st.dataframe(pd.DataFrame(visible_audit), width="stretch", hide_index=True)
     else:
-        st.info("No approval audit events recorded yet.")
+        st.info(f"No approval audit events match `{audit_filter}`.")
 
 
 # ---------------------------------------------------------
@@ -1135,19 +1737,28 @@ elif page == "Runbook Library":
 elif page == "Audit & Approvals":
     show_audit_approvals()
 
-st.markdown(
-    f"""
-    <div style="
-        border-top: 1px solid {C["border"]};
-        margin-top: 32px;
-        padding: 16px 0 6px;
-        text-align: center;
-        color: {C["muted"]};
-        font-size: 10px;
-        letter-spacing: 1px;
-    ">
-        SENTINEL AI &nbsp; · &nbsp; HYPERION 2026 &nbsp; · &nbsp; THEME 02 (PS 2.1)
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown(f'<hr style="margin:32px 0 14px; border-color:{C["border"]};"/>', unsafe_allow_html=True)
+f_left, f_label, f_theme = st.columns([3.2, 0.8, 1.2], vertical_alignment="center")
+with f_left:
+    st.markdown(
+        f"""
+        <div style="color:{C["muted"]}; font-size:11px; letter-spacing:.8px;">
+            SENTINEL AI &nbsp; · &nbsp; HYPERION 2026 &nbsp; · &nbsp; THEME 02 (PS 2.1)
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with f_label:
+    st.markdown(
+        f'<div style="text-align:right; color:{C["muted"]}; font-size:11px; font-weight:600;">UI Theme</div>',
+        unsafe_allow_html=True,
+    )
+with f_theme:
+    theme_keys = list(THEMES.keys())
+    st.selectbox(
+        "UI Theme",
+        theme_keys,
+        index=theme_keys.index(theme_name),
+        key="theme_choice",
+        label_visibility="collapsed",
+    )

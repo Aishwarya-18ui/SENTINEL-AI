@@ -1,0 +1,73 @@
+{
+  "description": "Held-out evaluation dataset for SENTINEL AI RAG runbook retrieval (paraphrases, noisy alerts, ambiguous queries, and unsupported incidents).",
+  "abstention_min_score": 0.16,
+  "supported_queries": [
+    {
+      "query": "cache writes failing because memory reached maxmemory limit",
+      "expected_id": "RB-001",
+      "type": "paraphrase"
+    },
+    {
+      "query": "pgbouncer queuepool limit reached too many clients",
+      "expected_id": "RB-002",
+      "type": "noisy"
+    },
+    {
+      "query": "nginx reverse proxy returning 502 upstream closed connection",
+      "expected_id": "RB-003",
+      "type": "paraphrase"
+    },
+    {
+      "query": "k8s container exited 137 oomkilled restarting repeatedly",
+      "expected_id": "RB-004",
+      "type": "paraphrase"
+    },
+    {
+      "query": "https handshake failing x509 cert expires in 2 days",
+      "expected_id": "RB-005",
+      "type": "noisy"
+    },
+    {
+      "query": "var log volume 96% full errno 28 enospc write error",
+      "expected_id": "RB-006",
+      "type": "noisy"
+    },
+    {
+      "query": "orders.events consumer offset falling behind partition skew",
+      "expected_id": "RB-007",
+      "type": "paraphrase"
+    },
+    {
+      "query": "jwt verification slow login p99 1400ms cpu saturated",
+      "expected_id": "RB-008",
+      "type": "paraphrase"
+    },
+    {
+      "query": "canary release v2.14.0 broke checkout need revert",
+      "expected_id": "RB-009",
+      "type": "paraphrase"
+    },
+    {
+      "query": "microservice lookups failing eai_again nxdomain resolver",
+      "expected_id": "RB-010",
+      "type": "paraphrase"
+    }
+  ],
+  "unsupported_queries": [
+    {
+      "query": "office printer on floor 3 is out of cyan toner",
+      "expected_id": null,
+      "type": "unsupported"
+    },
+    {
+      "query": "employee laptop badge reader blinking red in lobby",
+      "expected_id": null,
+      "type": "unsupported"
+    },
+    {
+      "query": "something seems slightly off maybe check later",
+      "expected_id": null,
+      "type": "ambiguous"
+    }
+  ]
+}

@@ -81,6 +81,8 @@ def _row_to_approval(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "reviewer": row["reviewer"],
         "decision_comment": row["decision_comment"],
+        "plan_hash": row["plan_hash"],
+        "consumed": bool(row["consumed"]),
         "runbook_id": row["runbook_id"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -334,12 +336,14 @@ class SentinelRepository:
                 INSERT INTO approvals (
                     approval_id, ticket_id, tool_name, params_json, risk_level,
                     reason, requested_by, status, reviewer, decision_comment,
-                    runbook_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    plan_hash, consumed, runbook_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(approval_id) DO UPDATE SET
                     status = excluded.status,
                     reviewer = excluded.reviewer,
                     decision_comment = excluded.decision_comment,
+                    plan_hash = COALESCE(excluded.plan_hash, approvals.plan_hash),
+                    consumed = MAX(approvals.consumed, excluded.consumed),
                     runbook_id = COALESCE(excluded.runbook_id, approvals.runbook_id),
                     updated_at = excluded.updated_at;
                 """,
@@ -354,6 +358,8 @@ class SentinelRepository:
                     record["status"],
                     record.get("reviewer"),
                     record.get("decision_comment"),
+                    record.get("plan_hash"),
+                    int(bool(record.get("consumed", False))),
                     resolved_runbook_id,
                     record.get("created_at") or now,
                     record.get("updated_at") or now,

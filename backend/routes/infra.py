@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agent.approval import reset_approvals
 from agent.tools import get_infra_state, list_tools, reset_infra_state
-from backend.dependencies import get_orchestrator, get_repository
+from backend.dependencies import get_orchestrator, get_repository, require_api_token
 from backend.services.integration import SentinelOrchestrator
 from database.db import reset_db
 from database.repository import SentinelRepository
@@ -32,7 +32,7 @@ def get_service_infra_state(service: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/infra/reset")
+@router.post("/infra/reset", dependencies=[Depends(require_api_token)])
 def reset_environment(
     include_db: bool = Query(default=False, description="Also clear SQLite tickets, approvals, and audit logs"),
     repo: SentinelRepository = Depends(get_repository),
