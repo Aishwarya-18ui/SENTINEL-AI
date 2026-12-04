@@ -38,6 +38,11 @@ SENTINEL AI is a prototype autonomous IT operations and SRE assistant that inges
    ```
    Opens at **http://localhost:8501** in **Standalone Engine Mode** (using `rag/` and `agent/` directly in-process).
 
+### Deploy on Streamlit Community Cloud
+- **Repository:** `Aishwarya-18ui/SENTINEL-AI` (`main` branch)
+- **Main file path:** `streamlit_app.py` (or `frontend/app.py`)
+- **Dependencies:** Automatically installed from `requirements.txt` (with `.streamlit/config.toml` configured for headless mode).
+
 ### Option B: Full-Stack Mode (FastAPI + SQLite + Streamlit)
 1. Install dependencies:
    ```bash
