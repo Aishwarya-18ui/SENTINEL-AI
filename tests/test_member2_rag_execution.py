@@ -18,9 +18,9 @@ from agent.approval import (
     reject_request,
     reset_approvals,
 )
-from agent.executor import execute_approved_action, execute_tool
+from agent.executor import execute_approved_action, execute_plan, execute_tool
 from agent.tools import TOOL_REGISTRY, get_infra_state, reset_infra_state
-from rag.rag_engine import get_runbook_by_id, list_all_runbooks, retrieve_runbook
+from rag.rag_engine import get_runbook_by_id, list_all_runbooks, reload_runbooks, retrieve_runbook
 
 
 class TestMember2RAGAndExecution(unittest.TestCase):
@@ -215,6 +215,34 @@ class TestMember2RAGAndExecution(unittest.TestCase):
 
         reset_infra_state()
         self.assertEqual(get_infra_state("checkout-service")["status"], "CRASHLOOP")
+
+    def test_execute_plan_and_reload_runbooks(self) -> None:
+        engine = reload_runbooks()
+        self.assertEqual(len(engine.list_all_runbooks()), 10)
+
+        plan_ok = execute_plan(
+            steps=[
+                {"tool_name": "check_service_health", "params": {"service": "redis-cache"}},
+                {"tool_name": "flush_redis_expired_keys", "params": {"service": "redis-cache"}},
+            ],
+            ticket_id="INC-PLAN-1",
+            runbook_id="RB-001",
+        )
+        self.assertEqual(plan_ok["status"], "EXECUTED")
+        self.assertEqual(plan_ok["steps_completed"], 2)
+        self.assertTrue(plan_ok["final_verification"]["verified"])
+
+        plan_gated = execute_plan(
+            steps=[
+                {"tool_name": "check_pod_logs", "params": {"service": "payment-api"}},
+                {"tool_name": "rollback_deployment", "params": {"service": "payment-api", "target_version": "v2.13.9"}},
+            ],
+            ticket_id="INC-PLAN-2",
+            runbook_id="RB-009",
+        )
+        self.assertEqual(plan_gated["status"], "AWAITING_APPROVAL")
+        self.assertEqual(plan_gated["steps_completed"], 1)
+        self.assertIsNotNone(plan_gated["pending_approval"])
 
 
 if __name__ == "__main__":

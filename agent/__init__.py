@@ -13,7 +13,7 @@ from agent.approval import (
     requires_approval,
     reset_approvals,
 )
-from agent.executor import SafeExecutor, execute_approved_action, execute_tool
+from agent.executor import SafeExecutor, execute_approved_action, execute_plan, execute_tool
 from agent.tools import (
     INFRA_STATE,
     TOOL_REGISTRY,
@@ -33,6 +33,7 @@ __all__ = [
     "approval_manager",
     "approve_request",
     "execute_approved_action",
+    "execute_plan",
     "execute_tool",
     "get_approval_status",
     "get_audit_log",

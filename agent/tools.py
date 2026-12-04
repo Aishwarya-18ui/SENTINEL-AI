@@ -95,23 +95,35 @@ _INITIAL_INFRA_STATE: dict[str, dict[str, Any]] = {
     },
 }
 
-INFRA_STATE: dict[str, dict[str, Any]] = deepcopy(_INITIAL_INFRA_STATE)
+def _copy_service_state(state: dict[str, Any]) -> dict[str, Any]:
+    """Fast shallow-plus-list copy for flat service telemetry dicts."""
+    copied = dict(state)
+    if "recent_logs" in copied and isinstance(copied["recent_logs"], list):
+        copied["recent_logs"] = list(copied["recent_logs"])
+    return copied
+
+
+INFRA_STATE: dict[str, dict[str, Any]] = {
+    svc: _copy_service_state(state) for svc, state in _INITIAL_INFRA_STATE.items()
+}
 
 
 def reset_infra_state() -> dict[str, dict[str, Any]]:
     """Reset INFRA_STATE to the deterministic initial incident baseline."""
     INFRA_STATE.clear()
-    INFRA_STATE.update(deepcopy(_INITIAL_INFRA_STATE))
+    INFRA_STATE.update(
+        {svc: _copy_service_state(state) for svc, state in _INITIAL_INFRA_STATE.items()}
+    )
     return INFRA_STATE
 
 
 def get_infra_state(service: str | None = None) -> dict[str, Any]:
     """Return a copy of the current infrastructure state for one or all services."""
     if service is None:
-        return deepcopy(INFRA_STATE)
+        return {svc: _copy_service_state(state) for svc, state in INFRA_STATE.items()}
     if service not in INFRA_STATE:
         raise KeyError(f"Unknown service: '{service}'")
-    return deepcopy(INFRA_STATE[service])
+    return _copy_service_state(INFRA_STATE[service])
 
 
 def _require_service(service: str) -> dict[str, Any]:

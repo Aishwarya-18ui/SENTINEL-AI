@@ -68,6 +68,10 @@ class HybridRetriever:
         self._idf: dict[str, float] = {}
         self._doc_vectors: list[dict[str, float]] = []
         self._doc_norms: list[float] = []
+        self._doc_tag_tokens: list[set[str]] = []
+        self._doc_tags_lower: list[tuple[str, ...]] = []
+        self._doc_service_lower: list[str] = []
+        self._doc_category_lower: list[str] = []
         self._build_index()
 
     def _document_tokens(self, doc: RunbookDocument) -> list[str]:
@@ -95,6 +99,10 @@ class HybridRetriever:
             tf = Counter(tokens)
             doc_tfs.append(tf)
             df.update(tf.keys())
+            self._doc_tag_tokens.append(set(tokenize(" ".join(doc.tags))))
+            self._doc_tags_lower.append(tuple(tag.lower() for tag in doc.tags))
+            self._doc_service_lower.append(doc.service.lower())
+            self._doc_category_lower.append(doc.category.lower())
 
         self._idf = {
             term: math.log((n_docs + 1) / (freq + 1)) + 1.0
@@ -111,24 +119,24 @@ class HybridRetriever:
             self._doc_vectors.append(vec)
             self._doc_norms.append(norm)
 
-    def _tfidf_cosine(self, query_tokens: list[str], doc_idx: int) -> float:
+    def _build_query_vector(
+        self, query_tokens: list[str]
+    ) -> tuple[dict[str, float], float]:
         if not query_tokens or not self._doc_vectors:
-            return 0.0
+            return {}, 1.0
 
         q_tf = Counter(query_tokens)
         q_total = sum(q_tf.values()) or 1
         q_vec = {
-            term: (count / q_total) * self._idf.get(term, 1.0)
+            term: (count / q_total) * self._idf[term]
             for term, count in q_tf.items()
             if term in self._idf
         }
         if not q_vec:
-            return 0.0
+            return {}, 1.0
 
         q_norm = math.sqrt(sum(val * val for val in q_vec.values())) or 1.0
-        doc_vec = self._doc_vectors[doc_idx]
-        dot = sum(val * doc_vec.get(term, 0.0) for term, val in q_vec.items())
-        return dot / (q_norm * self._doc_norms[doc_idx])
+        return q_vec, q_norm
 
     def score(
         self,
@@ -140,29 +148,37 @@ class HybridRetriever:
         query_tokens = tokenize(query)
         query_token_set = set(query_tokens)
         query_lower = query.lower()
+        cat_lower = category.lower() if category else None
+        svc_lower = service.lower() if service else None
+        q_vec, q_norm = self._build_query_vector(query_tokens)
 
         results: list[tuple[RunbookDocument, float, dict[str, float]]] = []
         for idx, doc in enumerate(self.documents):
-            tfidf_score = self._tfidf_cosine(query_tokens, idx)
+            if q_vec:
+                doc_vec = self._doc_vectors[idx]
+                dot = sum(val * doc_vec.get(term, 0.0) for term, val in q_vec.items())
+                tfidf_score = dot / (q_norm * self._doc_norms[idx])
+            else:
+                tfidf_score = 0.0
 
-            tag_tokens = set(tokenize(" ".join(doc.tags)))
+            tag_tokens = self._doc_tag_tokens[idx]
             tag_overlap = (
-                len(query_token_set & tag_tokens) / max(len(tag_tokens), 1)
+                len(query_token_set & tag_tokens) / len(tag_tokens)
                 if tag_tokens
                 else 0.0
             )
 
             # Bonus if exact symptom phrase or service identifier appears in query
             phrase_bonus = 0.0
-            if doc.service.lower() in query_lower:
+            if self._doc_service_lower[idx] in query_lower:
                 phrase_bonus += 0.20
-            if any(tag.lower() in query_lower for tag in doc.tags):
+            if any(tag in query_lower for tag in self._doc_tags_lower[idx]):
                 phrase_bonus += 0.10
 
             metadata_bonus = 0.0
-            if category and doc.category.lower() == category.lower():
+            if cat_lower and self._doc_category_lower[idx] == cat_lower:
                 metadata_bonus += 0.20
-            if service and doc.service.lower() == service.lower():
+            if svc_lower and self._doc_service_lower[idx] == svc_lower:
                 metadata_bonus += 0.30
 
             final_score = round(

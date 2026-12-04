@@ -16,6 +16,12 @@ class ApprovalStatus:
     REJECTED = "REJECTED"
 
 
+def _copy_record(record: dict[str, Any]) -> dict[str, Any]:
+    copied = dict(record)
+    copied["params"] = dict(record.get("params", {}))
+    return copied
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -102,29 +108,28 @@ class ApprovalManager:
         record["decision_comment"] = reason
         record["updated_at"] = _utc_now()
         self._append_audit("APPROVAL_REJECTED", record)
-        return deepcopy(record)
+        return _copy_record(record)
 
     def get_approval_status(self, approval_id: str) -> dict[str, Any] | None:
         """Fetch an approval record by approval_id."""
         record = self._requests.get(approval_id)
-        return deepcopy(record) if record else None
+        return _copy_record(record) if record else None
 
     def list_pending_approvals(self, ticket_id: str | None = None) -> list[dict[str, Any]]:
         """List all PENDING approval requests, optionally filtered by ticket_id."""
-        results = [
-            deepcopy(req)
+        return [
+            _copy_record(req)
             for req in self._requests.values()
             if req["status"] == ApprovalStatus.PENDING
             and (ticket_id is None or req["ticket_id"] == ticket_id)
         ]
-        return results
 
     def get_audit_log(self, ticket_id: str | None = None) -> list[dict[str, Any]]:
         """Return audit log entries, optionally filtered by ticket_id."""
         if ticket_id is None:
-            return deepcopy(self._audit_log)
+            return [dict(entry) for entry in self._audit_log]
         return [
-            deepcopy(entry)
+            dict(entry)
             for entry in self._audit_log
             if entry.get("ticket_id") == ticket_id
         ]

@@ -86,3 +86,10 @@ def list_all_runbooks() -> list[dict[str, Any]]:
 def get_runbook_by_id(runbook_id: str) -> dict[str, Any] | None:
     """Retrieve a single SRE runbook by its runbook ID."""
     return _get_engine().get_runbook_by_id(runbook_id)
+
+
+def reload_runbooks(runbooks_dir: Path | str | None = None) -> RAGEngine:
+    """Reload runbooks from disk and refresh the cached default RAG engine."""
+    global _DEFAULT_ENGINE
+    _DEFAULT_ENGINE = RAGEngine(runbooks_dir=runbooks_dir)
+    return _DEFAULT_ENGINE

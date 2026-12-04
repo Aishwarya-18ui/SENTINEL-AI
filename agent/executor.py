@@ -285,6 +285,50 @@ class SafeExecutor:
             runbook_id=runbook_id,
         )
 
+    def execute_plan(
+        self,
+        steps: list[dict[str, Any]],
+        ticket_id: str = "INC-000",
+        runbook_id: str | None = None,
+        verify: bool = True,
+    ) -> dict[str, Any]:
+        """Execute a multi-step tool sequence, pausing cleanly on AWAITING_APPROVAL or errors."""
+        results: list[dict[str, Any]] = []
+        overall_status = "EXECUTED"
+        pending_approval: dict[str, Any] | None = None
+        final_verification: dict[str, Any] | None = None
+
+        for step in steps:
+            tool_name = step.get("tool_name", "")
+            params = step.get("params") or {}
+            res = self.execute_tool(
+                tool_name=tool_name,
+                params=params,
+                ticket_id=ticket_id,
+                approval_id=step.get("approval_id"),
+                verify=verify,
+                runbook_id=runbook_id,
+            )
+            results.append(res)
+            if res.get("verification") is not None:
+                final_verification = res["verification"]
+            if res["status"] != "EXECUTED":
+                overall_status = res["status"]
+                pending_approval = res.get("approval")
+                break
+
+        return {
+            "status": overall_status,
+            "ticket_id": ticket_id,
+            "runbook_id": runbook_id,
+            "steps_completed": sum(1 for r in results if r["status"] == "EXECUTED"),
+            "steps_total": len(steps),
+            "step_results": results,
+            "pending_approval": pending_approval,
+            "final_verification": final_verification,
+            "timestamp": _utc_now(),
+        }
+
 
 _DEFAULT_EXECUTOR = SafeExecutor()
 
@@ -318,4 +362,19 @@ def execute_approved_action(
         approval_id=approval_id,
         verify=verify,
         runbook_id=runbook_id,
+    )
+
+
+def execute_plan(
+    steps: list[dict[str, Any]],
+    ticket_id: str = "INC-000",
+    runbook_id: str | None = None,
+    verify: bool = True,
+) -> dict[str, Any]:
+    """Execute a multi-step tool sequence through the default SafeExecutor."""
+    return _DEFAULT_EXECUTOR.execute_plan(
+        steps=steps,
+        ticket_id=ticket_id,
+        runbook_id=runbook_id,
+        verify=verify,
     )

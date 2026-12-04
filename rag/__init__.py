@@ -5,6 +5,7 @@ from rag.rag_engine import (
     RAGEngine,
     get_runbook_by_id,
     list_all_runbooks,
+    reload_runbooks,
     retrieve_runbook,
 )
 from rag.retriever import HybridRetriever
@@ -17,5 +18,6 @@ __all__ = [
     "list_all_runbooks",
     "load_all_runbooks",
     "load_runbook",
+    "reload_runbooks",
     "retrieve_runbook",
 ]
