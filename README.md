@@ -20,3 +20,36 @@ SENTINEL AI is an autonomous IT operations and SRE assistant that ingests incomi
        ├──► Safe Tools (tools.py -> executor.py -> verifier.py) ──► RESOLVED
        └──► High-Risk Tools (approval.py) ──► AWAITING_APPROVAL ──► User Approves ──► RESOLVED
 ```
+
+---
+
+## 2. Member 2 Specification — RAG & Runbook Execution Engine (`SENTINEL-AI`)
+**Role:** RAG & Runbook Execution Lead  
+**Owned Paths:** `rag/` and `agent/tools.py`, `agent/executor.py`, `agent/verifier.py`, `agent/approval.py`  
+**Core Deliverable:** Complete knowledge retrieval engine (10 SRE runbooks + RAG matcher) and deterministic IT infrastructure simulation + safe execution, verification, and approval-gating pipeline.
+
+### Owned Directory & File Responsibilities
+```text
+SENTINEL-AI/
+├── rag/
+│   ├── rag_engine.py         # Main public interface called by AI/Agent & Backend
+│   ├── retriever.py          # Hybrid TF-IDF / keyword + metadata scoring engine
+│   ├── document_loader.py    # Parses Markdown runbooks + YAML/header metadata
+│   └── runbooks/             # 10 structured SRE troubleshooting runbooks (*.md)
+│       ├── 01_redis_oom.md
+│       ├── 02_postgres_connection_pool.md
+│       ├── 03_api_502_bad_gateway.md
+│       ├── 04_k8s_crashloop_backoff.md
+│       ├── 05_ssl_certificate_expiry.md
+│       ├── 06_disk_space_exhaustion.md
+│       ├── 07_kafka_consumer_lag.md
+│       ├── 08_auth_service_latency.md
+│       ├── 09_bad_deployment_rollback.md
+│       └── 10_dns_resolution_failure.md
+│
+└── agent/
+    ├── tools.py              # Simulated IT infrastructure state + 10 remediation tools
+    ├── executor.py           # Safe execution wrapper, parameter validation & step logging
+    ├── verifier.py           # Post-remediation health & metric verification checks
+    └── approval.py           # Human-in-the-loop gate for HIGH-risk / destructive actions
+```
