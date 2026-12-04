@@ -106,7 +106,7 @@ THEMES = {
 }
 
 
-def render_sidebar():
+def render_sidebar(backend_online: bool = False, pending_count: int = 0):
     with st.sidebar:
         st.markdown(
             """
@@ -121,8 +121,7 @@ def render_sidebar():
             unsafe_allow_html=True,
         )
 
-        st.markdown('<div class="sidebar-label">APPEARANCE</div>',
-                    unsafe_allow_html=True)
+        st.markdown('<div class="sidebar-label">APPEARANCE</div>', unsafe_allow_html=True)
 
         theme_name = st.selectbox(
             "Choose your theme",
@@ -131,29 +130,35 @@ def render_sidebar():
             label_visibility="collapsed",
         )
 
-        st.markdown('<div class="sidebar-label">WORKSPACE</div>',
-                    unsafe_allow_html=True)
+        st.markdown('<div class="sidebar-label">WORKSPACE</div>', unsafe_allow_html=True)
 
-        page = st.radio(
+        approval_label = (
+            f"Audit & Approvals ({pending_count})" if pending_count > 0 else "Audit & Approvals"
+        )
+        nav_options = [
+            "Command Center",
+            "Incidents",
+            "Agent Monitor",
+            "Runbook Library",
+            approval_label,
+        ]
+
+        selected = st.radio(
             "Navigation",
-            [
-                "Command Center",
-                "Incidents",
-                "Agent Monitor",
-                "Runbook Library",
-                "Audit & Approvals",
-            ],
+            nav_options,
             label_visibility="collapsed",
         )
+        page = "Audit & Approvals" if selected.startswith("Audit & Approvals") else selected
 
+        mode_text = "FastAPI Backend Connected" if backend_online else "Standalone Engine Active"
         st.markdown(
-            """
+            f"""
             <div class="sidebar-bottom">
                 <div class="online-indicator">
                     <span class="online-dot"></span>
-                    All systems operational
+                    {mode_text}
                 </div>
-                <div class="sidebar-version">HYPERION 2026 · FRONTEND</div>
+                <div class="sidebar-version">HYPERION 2026 · PS 2.1</div>
             </div>
             """,
             unsafe_allow_html=True,
