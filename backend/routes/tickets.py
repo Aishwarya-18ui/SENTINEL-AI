@@ -103,8 +103,8 @@ def triage_ticket(
     auto_execute = payload.auto_execute if payload else True
     try:
         return orchestrator.triage_ticket(ticket_id=ticket_id, auto_execute=auto_execute)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Ticket or requested resource not found.") from None
 
 
 @router.post("/{ticket_id}/execute")
@@ -123,8 +123,8 @@ def execute_ticket_tool(
             verify=payload.verify,
             runbook_id=payload.runbook_id,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Ticket or requested resource not found.") from None
 
 
 @router.post("/{ticket_id}/execute-plan")
@@ -142,5 +142,5 @@ def execute_ticket_plan(
             runbook_id=payload.runbook_id,
             verify=payload.verify,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Ticket or requested resource not found.") from None

@@ -52,10 +52,10 @@ def approve_action(
             comment=decision.comment,
             execute_on_approve=decision.execute_on_approve,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Approval not found.") from None
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Approval request cannot be processed.") from None
 
 
 @router.post("/approvals/{approval_id}/reject")
