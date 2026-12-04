@@ -1,9 +1,19 @@
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+
+# Virtual environments
 .venv/
 venv/
-*.db
+
+# Environment variables and secrets
 .env
+.streamlit/secrets.toml
+
+# Database files
+*.db
+
+# System files
 .DS_Store
