@@ -153,6 +153,69 @@ class TestMember2RAGAndExecution(unittest.TestCase):
         extra = execute_tool("check_service_health", params={"service": "redis-cache", "bad": 1})
         self.assertEqual(extra["status"], "FAILED")
 
+    def test_llm_stringified_parameter_coercion(self) -> None:
+        scaled = execute_tool(
+            "scale_service_replicas",
+            params={"service": "auth-service", "target_replicas": "6"},
+            ticket_id="INC-COERCE-1",
+        )
+        self.assertEqual(scaled["status"], "EXECUTED")
+        self.assertEqual(get_infra_state("auth-service")["replicas"], 6)
+
+        db_reset = execute_tool(
+            "reset_db_connection_pool",
+            params={"service": "postgres-primary", "terminate_idle": "true"},
+            ticket_id="INC-COERCE-2",
+        )
+        self.assertEqual(db_reset["status"], "EXECUTED")
+        self.assertEqual(get_infra_state("postgres-primary")["idle_in_transaction"], 0)
+
+        bad_int = execute_tool(
+            "scale_service_replicas",
+            params={"service": "auth-service", "target_replicas": "six"},
+        )
+        self.assertEqual(bad_int["status"], "FAILED")
+
+        bad_bool = execute_tool(
+            "restart_service",
+            params={"service": "api-gateway", "graceful": "maybe"},
+        )
+        self.assertEqual(bad_bool["status"], "FAILED")
+
+    def test_short_noisy_alert_retrieval(self) -> None:
+        noisy_alerts = [
+            ("[ALERT] redis cache OOM maxmemory", "RB-001"),
+            ("[P1] postgres too many clients", "RB-002"),
+            ("[WARN] 502 bad gateway nginx", "RB-003"),
+            ("pod CrashLoopBackOff oomkilled", "RB-004"),
+            ("ssl cert expired x509", "RB-005"),
+            ("disk full ENOSPC /var/log", "RB-006"),
+            ("kafka consumer lag high", "RB-007"),
+            ("auth jwt latency spike cpu", "RB-008"),
+            ("bad deployment rollback v2.14", "RB-009"),
+            ("coredns NXDOMAIN dns timeout", "RB-010"),
+        ]
+        for alert_text, expected_id in noisy_alerts:
+            matches = retrieve_runbook(alert_text, top_k=1)
+            self.assertEqual(
+                matches[0]["id"],
+                expected_id,
+                f"Expected {expected_id} for noisy alert '{alert_text}', got {matches[0]['id']}",
+            )
+
+    def test_multistep_diagnostic_remediation_and_reset(self) -> None:
+        diag = execute_tool("check_pod_logs", params={"service": "checkout-service", "tail_lines": "10"})
+        self.assertEqual(diag["status"], "EXECUTED")
+        self.assertIsNone(diag["verification"])
+
+        rem = execute_tool("restart_k8s_pod", params={"service": "checkout-service"}, runbook_id="RB-004")
+        self.assertEqual(rem["status"], "EXECUTED")
+        self.assertTrue(rem["verification"]["verified"])
+        self.assertEqual(get_infra_state("checkout-service")["status"], "HEALTHY")
+
+        reset_infra_state()
+        self.assertEqual(get_infra_state("checkout-service")["status"], "CRASHLOOP")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

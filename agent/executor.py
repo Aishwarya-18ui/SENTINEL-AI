@@ -14,6 +14,34 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _coerce_params(
+    call_params: dict[str, Any], optional_defaults: dict[str, Any]
+) -> dict[str, Any]:
+    """Coerce stringified LLM parameters (bool/int) based on tool default types."""
+    coerced = dict(call_params)
+    for key, val in coerced.items():
+        if key not in optional_defaults or not isinstance(val, str):
+            continue
+        default_val = optional_defaults[key]
+        stripped = val.strip()
+        if isinstance(default_val, bool):
+            lowered = stripped.lower()
+            if lowered in {"true", "1", "yes"}:
+                coerced[key] = True
+            elif lowered in {"false", "0", "no"}:
+                coerced[key] = False
+            else:
+                raise ValueError(f"Invalid boolean value '{val}' for parameter '{key}'.")
+        elif isinstance(default_val, int):
+            try:
+                coerced[key] = int(stripped)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid integer value '{val}' for parameter '{key}'."
+                ) from exc
+    return coerced
+
+
 class SafeExecutor:
     """Validates, gates, executes, and verifies SRE diagnostic/remediation tools."""
 
@@ -78,6 +106,24 @@ class SafeExecutor:
         unknown_keys = set(call_params.keys()) - allowed_keys
         if unknown_keys:
             err = f"Unsupported parameter(s) for '{tool_name}': {', '.join(sorted(unknown_keys))}"
+            log.append(f"ERROR: {err}")
+            return {
+                "status": "FAILED",
+                "tool": tool_name,
+                "params": call_params,
+                "risk_level": risk_level,
+                "error": err,
+                "tool_result": None,
+                "verification": None,
+                "approval": None,
+                "execution_log": log,
+                "timestamp": _utc_now(),
+            }
+
+        try:
+            call_params = _coerce_params(call_params, spec["optional_params"])
+        except ValueError as exc:
+            err = str(exc)
             log.append(f"ERROR: {err}")
             return {
                 "status": "FAILED",
