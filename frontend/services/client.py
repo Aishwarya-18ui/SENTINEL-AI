@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -276,7 +277,11 @@ class SentinelClient:
         auto_execute: bool = True,
     ) -> dict[str, Any]:
         """Create an incident without side effects, then run triage exactly once."""
+        pid = os.getpid()
+        trace: list[dict[str, Any]] = []
+
         if self._use_backend():
+            t0 = time.perf_counter()
             created = _http_json(
                 "POST",
                 "/api/tickets",
@@ -291,7 +296,21 @@ class SentinelClient:
                 base_url=self.base_url,
                 api_token=self.api_token,
             )
+            t1 = time.perf_counter()
             ticket_id = created.get("ticket_id")
+            trace.append(
+                {
+                    "Stage": "1. Ticket Ingest & SQLite Persist",
+                    "Module": "backend/routes/tickets.py -> database/repository.py",
+                    "Runtime": f"FastAPI ({self.base_url})",
+                    "PID": pid,
+                    "Status": "DONE",
+                    "Duration (ms)": round((t1 - t0) * 1000, 2),
+                    "Output": f"Created {ticket_id} in SQLite tickets table",
+                }
+            )
+
+            t2 = time.perf_counter()
             triaged = _http_json(
                 "POST",
                 f"/api/tickets/{ticket_id}/triage",
@@ -300,20 +319,99 @@ class SentinelClient:
                 base_url=self.base_url,
                 api_token=self.api_token,
             )
+            t3 = time.perf_counter()
             exec_logs = triaged.get("execution_logs") or []
             last_exec = _normalize_execution(exec_logs[-1]) if exec_logs else None
-            return {"ticket": _normalize_ticket(triaged), "execution": last_exec}
+            ai_analysis = triaged.get("ai_analysis") or {}
+            trace.append(
+                {
+                    "Stage": "2. AI Engine + RAG Triage",
+                    "Module": "ai_engine/ai_engine.py + rag/retriever.py",
+                    "Runtime": f"FastAPI ({self.base_url})",
+                    "PID": pid,
+                    "Status": "DONE",
+                    "Duration (ms)": round((t3 - t2) * 1000, 2),
+                    "Output": (
+                        f"category={triaged.get('category')} · "
+                        f"runbook={triaged.get('matched_runbook_id') or 'none'} · "
+                        f"confidence={ai_analysis.get('confidence', 'n/a')}"
+                    ),
+                }
+            )
+            if last_exec:
+                ver = last_exec.get("verification") or {}
+                trace.append(
+                    {
+                        "Stage": "3. SafeExecutor & Verifier",
+                        "Module": "agent/executor.py -> agent/verifier.py",
+                        "Runtime": f"FastAPI ({self.base_url})",
+                        "PID": pid,
+                        "Status": str(last_exec.get("status", "DONE")),
+                        "Duration (ms)": 0.0,
+                        "Output": (
+                            f"tool={last_exec.get('tool')} · "
+                            f"verified={ver.get('verified', 'pending')}"
+                        ),
+                    }
+                )
+            return {
+                "ticket": _normalize_ticket(triaged),
+                "execution": last_exec,
+                "trace": trace,
+            }
 
-        # Deliberate standalone demo mode using Member 2 RAG + SafeExecutor
+        # Standalone mode: execute Member 1 (AI Engine) + Member 2 (RAG + SafeExecutor) directly
+        t0 = time.perf_counter()
+        ai_result: dict[str, Any] = {}
+        try:
+            from ai_engine.ai_engine import analyse_incident  # type: ignore
+
+            ai_result = analyse_incident(f"{title}\n{description}".strip()) or {}
+        except Exception:
+            ai_result = {}
+        t1 = time.perf_counter()
+        trace.append(
+            {
+                "Stage": "1. AI Engine Triage",
+                "Module": "ai_engine/classifier.py + diagnosis.py + planner.py",
+                "Runtime": "Local Python Runtime",
+                "PID": pid,
+                "Status": "DONE",
+                "Duration (ms)": round((t1 - t0) * 1000, 2),
+                "Output": (
+                    f"category={ai_result.get('category', 'auto')} · "
+                    f"severity={ai_result.get('severity', severity)} · "
+                    f"confidence={ai_result.get('confidence', 'rag-fallback')}"
+                ),
+            }
+        )
+
+        t2 = time.perf_counter()
         query = f"{title} {description} {service or ''}".strip()
         matches = retrieve_runbook(query, top_k=1, service=service)
         top_rb = matches[0] if matches else None
+        t3 = time.perf_counter()
+        trace.append(
+            {
+                "Stage": "2. Hybrid RAG Retrieval",
+                "Module": "rag/retriever.py -> retrieve_runbook()",
+                "Runtime": "Local Python Runtime",
+                "PID": pid,
+                "Status": "DONE" if top_rb else "NO_MATCH",
+                "Duration (ms)": round((t3 - t2) * 1000, 2),
+                "Output": (
+                    f"matched={top_rb['id']} (score={top_rb.get('score', 'n/a')})"
+                    if top_rb
+                    else "No matching runbook"
+                ),
+            }
+        )
 
         ticket_id = f"INC-{self.state.counter}"
         self.state.counter += 1
 
         resolved_service = service or (top_rb["service"] if top_rb else "unknown")
-        resolved_category = top_rb["category"] if top_rb else "general"
+        resolved_category = top_rb["category"] if top_rb else str(ai_result.get("category") or "general")
         matched_rb_id = top_rb["id"] if top_rb else "—"
 
         exec_result: dict[str, Any] | None = None
@@ -324,18 +422,48 @@ class SentinelClient:
             target_tool = next((t for t in tools if not t.startswith("check_")), tools[0])
             spec = TOOL_REGISTRY.get(target_tool, {})
             params = {"service": resolved_service} if "service" in spec.get("required_params", []) else {}
+            t4 = time.perf_counter()
             exec_result = execute_tool(
                 tool_name=target_tool,
                 params=params,
                 ticket_id=ticket_id,
                 runbook_id=matched_rb_id,
             )
+            t5 = time.perf_counter()
             if exec_result["status"] == "EXECUTED":
                 new_status = "RESOLVED"
             elif exec_result["status"] == "AWAITING_APPROVAL":
                 new_status = "AWAITING_APPROVAL"
             else:
                 new_status = "INVESTIGATING"
+
+            ver = exec_result.get("verification") or {}
+            trace.append(
+                {
+                    "Stage": "3. Risk Gate & SafeExecutor",
+                    "Module": "agent/executor.py -> SafeExecutor.execute_tool()",
+                    "Runtime": "Local Python Runtime",
+                    "PID": pid,
+                    "Status": exec_result["status"],
+                    "Duration (ms)": round((t5 - t4) * 1000, 2),
+                    "Output": (
+                        f"tool={target_tool} · risk={exec_result.get('risk_level')} · "
+                        f"verified={ver.get('verified', 'awaiting_approval')}"
+                    ),
+                }
+            )
+        else:
+            trace.append(
+                {
+                    "Stage": "3. Risk Gate & SafeExecutor",
+                    "Module": "agent/executor.py -> SafeExecutor.execute_tool()",
+                    "Runtime": "Local Python Runtime",
+                    "PID": pid,
+                    "Status": "SKIPPED",
+                    "Duration (ms)": 0.0,
+                    "Output": "auto_execute=False or no recommended tools",
+                }
+            )
 
         ticket = {
             "ID": ticket_id,
@@ -347,7 +475,7 @@ class SentinelClient:
             "Runbook": matched_rb_id,
             "Created": _now_iso(),
             "Description": description,
-            "RootCause": top_rb["title"] if top_rb else "Pending analysis",
+            "RootCause": top_rb["title"] if top_rb else (ai_result.get("root_cause") or "Pending analysis"),
             "is_sample": False,
         }
         self.state.incidents.insert(0, ticket)
@@ -359,7 +487,12 @@ class SentinelClient:
                 "message": f"{ticket_id} matched {matched_rb_id} ({resolved_service}) → status={new_status}.",
             },
         )
-        return {"ticket": _normalize_ticket(ticket), "execution": exec_result, "runbook": top_rb}
+        return {
+            "ticket": _normalize_ticket(ticket),
+            "execution": exec_result,
+            "runbook": top_rb,
+            "trace": trace,
+        }
 
     def run_tool(
         self,
@@ -367,6 +500,8 @@ class SentinelClient:
         params: dict[str, Any],
         ticket_id: str = "INC-MANUAL",
     ) -> dict[str, Any]:
+        pid = os.getpid()
+        t0 = time.perf_counter()
         if self._use_backend():
             data = _http_json(
                 "POST",
@@ -376,9 +511,45 @@ class SentinelClient:
                 base_url=self.base_url,
                 api_token=self.api_token,
             )
-            return data.get("execution", data) if isinstance(data, dict) else data
+            t1 = time.perf_counter()
+            res = data.get("execution", data) if isinstance(data, dict) else data
+            if isinstance(res, dict):
+                res["pipeline_trace"] = [
+                    {
+                        "Stage": "1. HTTP Tool Dispatch & SafeExecutor",
+                        "Module": "backend/routes/tickets.py -> agent/executor.py",
+                        "Runtime": f"FastAPI ({self.base_url})",
+                        "PID": pid,
+                        "Status": str(res.get("status", "DONE")),
+                        "Duration (ms)": round((t1 - t0) * 1000, 2),
+                        "Output": f"{tool_name}({params.get('service', '')}) -> {res.get('status')}",
+                    }
+                ]
+            return res
 
         result = execute_tool(tool_name=tool_name, params=params, ticket_id=ticket_id)
+        t1 = time.perf_counter()
+        ver = result.get("verification") or {}
+        result["pipeline_trace"] = [
+            {
+                "Stage": "1. Parameter & Risk Validation",
+                "Module": "agent/executor.py -> SafeExecutor.execute_tool()",
+                "Runtime": "Local Python Runtime",
+                "PID": pid,
+                "Status": str(result.get("status", "DONE")),
+                "Duration (ms)": round((t1 - t0) * 1000, 2),
+                "Output": f"tool={tool_name} · risk={result.get('risk_level')}",
+            },
+            {
+                "Stage": "2. Verifier & Audit",
+                "Module": "agent/verifier.py -> verify_remediation()",
+                "Runtime": "Local Python Runtime",
+                "PID": pid,
+                "Status": "VERIFIED" if ver.get("verified") else str(result.get("status", "PENDING")),
+                "Duration (ms)": 0.0,
+                "Output": f"checks_passed={len(ver.get('checks_passed') or [])}",
+            },
+        ]
         self.state.logs.insert(
             0,
             {

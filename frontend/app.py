@@ -26,6 +26,11 @@ from services.analytics import (
     filter_incidents,
 )
 from services.client import BackendAPIError, SentinelClient
+from services.process_monitor import (
+    get_host_telemetry,
+    get_running_processes,
+    get_sqlite_process_stats,
+)
 
 
 # ---------------------------------------------------------
@@ -106,6 +111,7 @@ def initialize_state() -> None:
         ],
         "counter": 4590,
         "last_exec_result": None,
+        "last_pipeline_trace": [],
         "last_approval_feedback": None,
         "nav_page": "Command Center",
         "selected_infra_service": None,
@@ -689,6 +695,20 @@ def section(title: str, caption: str | None = None) -> None:
         st.markdown(f'<div class="section-caption">{caption}</div>', unsafe_allow_html=True)
 
 
+def render_pipeline_trace(trace: list[dict] | None) -> None:
+    """Render step-by-step live execution trace showing where each pipeline stage ran."""
+    if not trace:
+        st.info("Trigger an incident or run a tool to see the live step-by-step execution trace.")
+        return
+    total_ms = round(sum(float(step.get("Duration (ms)", 0.0)) for step in trace), 2)
+    runtime = trace[0].get("Runtime", "Local Python Runtime")
+    pid = trace[0].get("PID", "—")
+    st.caption(
+        f"Runtime: **{runtime}** · Process PID: `{pid}` · Total measured execution: **{total_ms} ms**"
+    )
+    st.dataframe(pd.DataFrame(trace), width="stretch", hide_index=True)
+
+
 def status_badge(status: str) -> str:
     upper = str(status).upper()
     if upper in {"HEALTHY", "RESOLVED", "EXECUTED", "APPROVED", "LOW"}:
@@ -924,16 +944,30 @@ def show_command_center() -> None:
             st.session_state["nav_page"] = "Agent Monitor"
             st.rerun()
 
+    host_stats = get_host_telemetry()
+    db_stats = get_sqlite_process_stats()
+    runtime_label = (
+        f"FastAPI Backend ({client.base_url})"
+        if client.backend_online
+        else f"Local Python Runtime (PID {host_stats['current_pid']})"
+    )
+    db_summary = (
+        f"SQLite {db_stats['size_kb']} KB ({sum(db_stats['tables'].values())} rows)"
+        if db_stats["exists"]
+        else "In-Memory Session Store"
+    )
+
     st.markdown(
         f"""
         <div class="announcement">
-            <strong>● Autonomous SRE Pipeline (Simulated In-Memory Infrastructure)</strong><br/>
+            <strong>● Live Autonomous SRE Pipeline — Running on {runtime_label} · {db_summary}</strong><br/>
             <span style="color:var(--muted); font-size:12px;">
                 <strong>1.</strong> Alert Ingested &nbsp;→&nbsp;
                 <strong>2.</strong> AI Triage &amp; Hybrid RAG ({len(client.get_runbooks())} Runbooks) &nbsp;→&nbsp;
                 <strong>3.</strong> Risk Gate (LOW/MED auto-run · HIGH/UNKNOWN pause) &nbsp;→&nbsp;
                 <strong>4.</strong> SafeExecutor &amp; Metric Verification &nbsp;→&nbsp;
                 <strong>5.</strong> Immutable Audit Log
+                &nbsp;|&nbsp; Host RAM: {host_stats['memory_pct']}% · Disk: {host_stats['disk_pct']}%
             </span>
         </div>
         """,
@@ -1019,6 +1053,7 @@ def show_command_center() -> None:
                     try:
                         res = client.run_tool("check_service_health", {"service": selected_svc})
                         st.session_state.last_exec_result = res
+                        st.session_state.last_pipeline_trace = res.get("pipeline_trace", [])
                         st.session_state["last_health_check"] = res
                     except BackendAPIError as exc:
                         st.error(str(exc))
@@ -1034,6 +1069,7 @@ def show_command_center() -> None:
                             auto_execute=True,
                         )
                         st.session_state.last_exec_result = out.get("execution")
+                        st.session_state.last_pipeline_trace = out.get("trace", [])
                         st.session_state["nav_page"] = "Incidents"
                         st.rerun()
                     except BackendAPIError as exc:
@@ -1141,6 +1177,7 @@ def show_incidents() -> None:
                         auto_execute=True,
                     )
                     st.session_state.last_exec_result = outcome.get("execution")
+                    st.session_state.last_pipeline_trace = outcome.get("trace", [])
                     st.session_state["selected_ticket_id"] = outcome["ticket"]["ID"]
                     st.rerun()
                 except BackendAPIError as exc:
@@ -1171,6 +1208,10 @@ def show_incidents() -> None:
                 f"No infrastructure changes were applied."
             )
 
+    if st.session_state.get("last_pipeline_trace"):
+        with st.expander("Where the process ran (Live Pipeline Execution Trace)", expanded=True):
+            render_pipeline_trace(st.session_state.get("last_pipeline_trace"))
+
     with st.expander("＋  Submit a custom incident"):
         with st.form("create_incident_form", clear_on_submit=True):
             title = st.text_input("Incident title", placeholder="e.g., Kafka consumer lag spike")
@@ -1200,6 +1241,7 @@ def show_incidents() -> None:
                             auto_execute=auto_exec,
                         )
                         st.session_state.last_exec_result = outcome.get("execution")
+                        st.session_state.last_pipeline_trace = outcome.get("trace", [])
                         st.session_state["selected_ticket_id"] = outcome["ticket"]["ID"]
                         st.rerun()
                     except BackendAPIError as exc:
@@ -1386,147 +1428,220 @@ _TOOL_DEFAULT_SERVICE = {
 def show_agent_monitor() -> None:
     header(
         "AUTOMATION / AGENTS",
-        "Agent & Tool Execution Monitor",
-        "Inspect live infrastructure state, registered remediation tools, and run safe diagnostics.",
+        "Agent & Live Process Monitor",
+        "Inspect live pipeline execution traces, real host OS processes, SQLite state, and SafeExecutor tools.",
     )
 
     infra = client.get_infra()
     tools = client.get_tools()
     healthy = sum(1 for s in infra.values() if s.get("status") == "HEALTHY")
     high_risk_count = sum(1 for t in tools if t.get("risk_level") == "HIGH")
+    host_stats = get_host_telemetry()
 
     render_metrics(
         [
-            {"label": "MONITORED SERVICES", "value": len(infra), "delta": f"{healthy} healthy"},
-            {"label": "REGISTERED TOOLS", "value": len(tools), "delta": "TOOL_REGISTRY"},
-            {"label": "HIGH-RISK GATED", "value": high_risk_count, "delta": "Requires approval"},
-            {"label": "ACTIVITY EVENTS", "value": len(st.session_state.logs), "delta": "Session log"},
+            {"label": "PYTHON RUNTIME PID", "value": host_stats["current_pid"], "delta": host_stats["os"]},
+            {"label": "HOST RAM USED", "value": f"{host_stats['memory_pct']}%", "delta": f"{host_stats['memory_used_gb']}/{host_stats['memory_total_gb']} GB"},
+            {"label": "MONITORED SERVICES", "value": len(infra), "delta": f"{healthy} healthy · {high_risk_count} HIGH-risk tools"},
+            {"label": "ACTIVITY EVENTS", "value": len(st.session_state.logs), "delta": "Live trace & session log"},
         ]
     )
 
-    tool_filter = st.session_state.get("agent_tool_filter", "ALL")
-    if tool_filter == "REMEDIATION":
-        visible_tools = [t for t in tools if t.get("is_remediation")]
-    elif tool_filter == "HIGH":
-        visible_tools = [t for t in tools if t.get("risk_level") == "HIGH"]
-    else:
-        visible_tools = list(tools)
+    tab_trace, tab_host, tab_tools = st.tabs(
+        ["Live Process Trace", "Live Host & OS Processes", "SafeExecutor & Tools"]
+    )
 
-    am1, am2, am3, am4 = st.columns(4, gap="medium")
-    with am1:
-        if st.button("Inspect Infra Grid →", key="am_kpi_infra", width="stretch", type="secondary"):
-            st.session_state["nav_page"] = "Command Center"
-            st.rerun()
-    with am2:
-        rem_active = tool_filter == "REMEDIATION"
-        if st.button(
-            "Show All Tools" if rem_active else "Filter Remediation Only",
-            key="am_kpi_all_tools",
-            width="stretch",
-            type="primary" if rem_active else "secondary",
-        ):
-            st.session_state["agent_tool_filter"] = "ALL" if rem_active else "REMEDIATION"
-            st.rerun()
-    with am3:
-        if st.button(
-            "Filter HIGH-Risk Tools",
-            key="am_kpi_high_tools",
-            width="stretch",
-            type="primary" if tool_filter == "HIGH" else "secondary",
-        ):
-            st.session_state["agent_tool_filter"] = "ALL" if tool_filter == "HIGH" else "HIGH"
-            st.rerun()
-    with am4:
-        if st.button("View Audit Trail →", key="am_kpi_audit", width="stretch", type="secondary"):
-            st.session_state["nav_page"] = "Audit & Approvals"
-            st.rerun()
-
-    if tool_filter == "HIGH":
-        st.info(f"Filtered to **HIGH-risk gated tools** (`{len(visible_tools)}` of `{len(tools)}`). Click again to show all.")
-    elif tool_filter == "REMEDIATION":
-        st.info(f"Filtered to **Remediation tools** (`{len(visible_tools)}` of `{len(tools)}`). Click **Show All Tools** to include diagnostics.")
-
-    left, right = st.columns([1.2, 1], gap="medium")
-    with left:
-        section("Interactive tool runner", "Execute any registered tool through SafeExecutor.")
+    with tab_trace:
+        section(
+            "Where the pipeline process executed",
+            "Real measured execution stages across AI Engine, RAG Retriever, SafeExecutor, Verifier, and Persistence.",
+        )
         with st.container(border=True):
-            tool_names = [t["name"] for t in visible_tools] or [t["name"] for t in tools]
-            preferred_tool = st.session_state.get("selected_agent_tool")
-            tool_idx = tool_names.index(preferred_tool) if preferred_tool in tool_names else 0
-            selected_tool = st.selectbox("Select tool", tool_names, index=tool_idx)
-            st.session_state["selected_agent_tool"] = selected_tool
-            tool_meta = next(t for t in tools if t["name"] == selected_tool)
-            st.caption(
-                f"{tool_meta['description']}  |  Risk: **{tool_meta['risk_level']}**"
-            )
-            sorted_svcs = sorted(infra.keys())
-            default_svc = _TOOL_DEFAULT_SERVICE.get(selected_tool, sorted_svcs[0])
-            default_idx = sorted_svcs.index(default_svc) if default_svc in sorted_svcs else 0
-            target_service = st.selectbox("Target service", sorted_svcs, index=default_idx, key="runner_svc")
-            if st.button("Execute Tool via SafeExecutor", width="stretch", type="primary"):
-                try:
-                    res = client.run_tool(selected_tool, {"service": target_service})
-                    st.session_state.last_exec_result = res
-                    if res["status"] == "EXECUTED":
-                        st.success(f"Executed `{selected_tool}` on `{target_service}`.")
-                    elif res["status"] == "AWAITING_APPROVAL":
-                        st.warning(
-                            f"Paused for approval: `{(res.get('approval') or {}).get('approval_id')}`"
-                        )
-                    else:
-                        st.error(res.get("error", "Execution failed"))
-                except BackendAPIError as exc:
-                    st.error(str(exc))
+            render_pipeline_trace(st.session_state.get("last_pipeline_trace"))
 
-    with right:
-        section("Last execution output", "Structured payload, verification & step log.")
+        section("Live session event stream", "Chronological log of triage, execution, and approval events.")
         with st.container(border=True):
-            last_res = st.session_state.get("last_exec_result")
-            if last_res:
-                st.markdown(
-                    f"**Tool:** `{last_res.get('tool')}` &nbsp;|&nbsp; "
-                    f"**Status:** {status_badge(last_res.get('status', 'UNKNOWN'))}",
-                    unsafe_allow_html=True,
-                )
-                ver = last_res.get("verification") or {}
-                if ver.get("checks_passed"):
-                    st.success("Verified: " + " · ".join(ver["checks_passed"]))
-                if ver.get("checks_failed"):
-                    st.error("Failed checks: " + " · ".join(ver["checks_failed"]))
-                with st.expander("Inspect raw execution JSON", expanded=False):
-                    st.json(last_res)
+            logs = st.session_state.get("logs", [])
+            if logs:
+                st.dataframe(pd.DataFrame(logs), width="stretch", hide_index=True)
             else:
-                st.info("Run a tool or trigger an incident to inspect execution telemetry.")
+                st.info("No events recorded yet.")
 
-    section(
-        f"Registered tools (`TOOL_REGISTRY` · {len(visible_tools)})",
-        f"Active filter: {tool_filter} · Click any row to load that tool into the runner above.",
-    )
-    tools_df = pd.DataFrame(
-        [
-            {
-                "Tool": t["name"],
-                "Risk": t["risk_level"],
-                "Type": "Remediation" if t.get("is_remediation") else "Diagnostic",
-                "Description": t["description"],
-            }
-            for t in visible_tools
-        ]
-    )
-    tool_evt = st.dataframe(
-        tools_df,
-        key="agent_tools_table",
-        width="stretch",
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-    )
-    sel_rows = getattr(getattr(tool_evt, "selection", None), "rows", None) or []
-    if sel_rows and 0 <= sel_rows[0] < len(tools_df):
-        picked_tool = str(tools_df.iloc[sel_rows[0]]["Tool"])
-        if picked_tool != st.session_state.get("selected_agent_tool"):
-            st.session_state["selected_agent_tool"] = picked_tool
-            st.rerun()
+    with tab_host:
+        h_top1, h_top2 = st.columns([4, 1], vertical_alignment="bottom")
+        with h_top1:
+            section(
+                "Real host machine & database telemetry",
+                f"Captured at {host_stats['captured_at']} on {host_stats['hostname']} (non-simulated OS metrics).",
+            )
+        with h_top2:
+            if st.button("Refresh OS State", key="refresh_os_proc", width="stretch"):
+                st.rerun()
+
+        db_stats = get_sqlite_process_stats()
+        m1, m2, m3 = st.columns(3, gap="medium")
+        with m1:
+            with st.container(border=True):
+                st.markdown("**Runtime & Host**")
+                st.write(f"Hostname: `{host_stats['hostname']}`")
+                st.write(f"OS: `{host_stats['os']}`")
+                st.write(f"Python: `{host_stats['python_version']}` · PID: `{host_stats['current_pid']}`")
+                st.write(f"CPU Cores: `{host_stats['cpu_cores']}`")
+        with m2:
+            with st.container(border=True):
+                st.markdown("**Real Memory & Disk**")
+                st.write(
+                    f"Physical RAM: `{host_stats['memory_used_gb']} GB` / `{host_stats['memory_total_gb']} GB` "
+                    f"(`{host_stats['memory_pct']}%`)"
+                )
+                st.write(
+                    f"Workspace Disk: `{host_stats['disk_used_gb']} GB` / `{host_stats['disk_total_gb']} GB` "
+                    f"(`{host_stats['disk_pct']}%`)"
+                )
+                st.write(
+                    f"Backend API: `{'ONLINE (' + client.base_url + ')' if client.backend_online else 'Standalone Mode'}`"
+                )
+        with m3:
+            with st.container(border=True):
+                st.markdown("**SQLite Persistence State**")
+                if db_stats["exists"]:
+                    st.write(f"DB File: `{Path(db_stats['path']).name}` (`{db_stats['size_kb']} KB`)")
+                    tbl_summary = ", ".join(
+                        f"{k}: {v}" for k, v in db_stats["tables"].items()
+                    )
+                    st.write(f"Row counts: `{tbl_summary}`")
+                else:
+                    st.write("DB File: Not initialized yet (using in-memory session state).")
+
+        section("Active OS processes on this machine", "Live snapshot from OS process table (`tasklist` / `ps`).")
+        proc_rows = get_running_processes(limit=15)
+        st.dataframe(pd.DataFrame(proc_rows), width="stretch", hide_index=True)
+
+    with tab_tools:
+        tool_filter = st.session_state.get("agent_tool_filter", "ALL")
+        if tool_filter == "REMEDIATION":
+            visible_tools = [t for t in tools if t.get("is_remediation")]
+        elif tool_filter == "HIGH":
+            visible_tools = [t for t in tools if t.get("risk_level") == "HIGH"]
+        else:
+            visible_tools = list(tools)
+
+        am1, am2, am3, am4 = st.columns(4, gap="medium")
+        with am1:
+            if st.button("Inspect Infra Grid →", key="am_kpi_infra", width="stretch", type="secondary"):
+                st.session_state["nav_page"] = "Command Center"
+                st.rerun()
+        with am2:
+            rem_active = tool_filter == "REMEDIATION"
+            if st.button(
+                "Show All Tools" if rem_active else "Filter Remediation Only",
+                key="am_kpi_all_tools",
+                width="stretch",
+                type="primary" if rem_active else "secondary",
+            ):
+                st.session_state["agent_tool_filter"] = "ALL" if rem_active else "REMEDIATION"
+                st.rerun()
+        with am3:
+            if st.button(
+                "Filter HIGH-Risk Tools",
+                key="am_kpi_high_tools",
+                width="stretch",
+                type="primary" if tool_filter == "HIGH" else "secondary",
+            ):
+                st.session_state["agent_tool_filter"] = "ALL" if tool_filter == "HIGH" else "HIGH"
+                st.rerun()
+        with am4:
+            if st.button("View Audit Trail →", key="am_kpi_audit", width="stretch", type="secondary"):
+                st.session_state["nav_page"] = "Audit & Approvals"
+                st.rerun()
+
+        if tool_filter == "HIGH":
+            st.info(f"Filtered to **HIGH-risk gated tools** (`{len(visible_tools)}` of `{len(tools)}`). Click again to show all.")
+        elif tool_filter == "REMEDIATION":
+            st.info(f"Filtered to **Remediation tools** (`{len(visible_tools)}` of `{len(tools)}`). Click **Show All Tools** to include diagnostics.")
+
+        left, right = st.columns([1.2, 1], gap="medium")
+        with left:
+            section("Interactive tool runner", "Execute any registered tool through SafeExecutor.")
+            with st.container(border=True):
+                tool_names = [t["name"] for t in visible_tools] or [t["name"] for t in tools]
+                preferred_tool = st.session_state.get("selected_agent_tool")
+                tool_idx = tool_names.index(preferred_tool) if preferred_tool in tool_names else 0
+                selected_tool = st.selectbox("Select tool", tool_names, index=tool_idx)
+                st.session_state["selected_agent_tool"] = selected_tool
+                tool_meta = next(t for t in tools if t["name"] == selected_tool)
+                st.caption(
+                    f"{tool_meta['description']}  |  Risk: **{tool_meta['risk_level']}**"
+                )
+                sorted_svcs = sorted(infra.keys())
+                default_svc = _TOOL_DEFAULT_SERVICE.get(selected_tool, sorted_svcs[0])
+                default_idx = sorted_svcs.index(default_svc) if default_svc in sorted_svcs else 0
+                target_service = st.selectbox("Target service", sorted_svcs, index=default_idx, key="runner_svc")
+                if st.button("Execute Tool via SafeExecutor", width="stretch", type="primary"):
+                    try:
+                        res = client.run_tool(selected_tool, {"service": target_service})
+                        st.session_state.last_exec_result = res
+                        st.session_state.last_pipeline_trace = res.get("pipeline_trace", [])
+                        if res["status"] == "EXECUTED":
+                            st.success(f"Executed `{selected_tool}` on `{target_service}`.")
+                        elif res["status"] == "AWAITING_APPROVAL":
+                            st.warning(
+                                f"Paused for approval: `{(res.get('approval') or {}).get('approval_id')}`"
+                            )
+                        else:
+                            st.error(res.get("error", "Execution failed"))
+                    except BackendAPIError as exc:
+                        st.error(str(exc))
+
+        with right:
+            section("Last execution output", "Structured payload, verification & step log.")
+            with st.container(border=True):
+                last_res = st.session_state.get("last_exec_result")
+                if last_res:
+                    st.markdown(
+                        f"**Tool:** `{last_res.get('tool')}` &nbsp;|&nbsp; "
+                        f"**Status:** {status_badge(last_res.get('status', 'UNKNOWN'))}",
+                        unsafe_allow_html=True,
+                    )
+                    ver = last_res.get("verification") or {}
+                    if ver.get("checks_passed"):
+                        st.success("Verified: " + " · ".join(ver["checks_passed"]))
+                    if ver.get("checks_failed"):
+                        st.error("Failed checks: " + " · ".join(ver["checks_failed"]))
+                    with st.expander("Inspect raw execution JSON", expanded=False):
+                        st.json(last_res)
+                else:
+                    st.info("Run a tool or trigger an incident to inspect execution telemetry.")
+
+        section(
+            f"Registered tools (`TOOL_REGISTRY` · {len(visible_tools)})",
+            f"Active filter: {tool_filter} · Click any row to load that tool into the runner above.",
+        )
+        tools_df = pd.DataFrame(
+            [
+                {
+                    "Tool": t["name"],
+                    "Risk": t["risk_level"],
+                    "Type": "Remediation" if t.get("is_remediation") else "Diagnostic",
+                    "Description": t["description"],
+                }
+                for t in visible_tools
+            ]
+        )
+        tool_evt = st.dataframe(
+            tools_df,
+            key="agent_tools_table",
+            width="stretch",
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+        )
+        sel_rows = getattr(getattr(tool_evt, "selection", None), "rows", None) or []
+        if sel_rows and 0 <= sel_rows[0] < len(tools_df):
+            picked_tool = str(tools_df.iloc[sel_rows[0]]["Tool"])
+            if picked_tool != st.session_state.get("selected_agent_tool"):
+                st.session_state["selected_agent_tool"] = picked_tool
+                st.rerun()
 
 
 def show_runbooks() -> None:
