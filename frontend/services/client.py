@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -275,10 +275,16 @@ class SentinelClient:
         service: str | None = None,
         severity: str = "HIGH",
         auto_execute: bool = True,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Create an incident without side effects, then run triage exactly once."""
         pid = os.getpid()
         trace: list[dict[str, Any]] = []
+
+        def _record(step: dict[str, Any]) -> None:
+            trace.append(step)
+            if on_step is not None:
+                on_step(step)
 
         if self._use_backend():
             t0 = time.perf_counter()
@@ -298,7 +304,7 @@ class SentinelClient:
             )
             t1 = time.perf_counter()
             ticket_id = created.get("ticket_id")
-            trace.append(
+            _record(
                 {
                     "Stage": "1. Ticket Ingest & SQLite Persist",
                     "Module": "backend/routes/tickets.py -> database/repository.py",
@@ -323,7 +329,7 @@ class SentinelClient:
             exec_logs = triaged.get("execution_logs") or []
             last_exec = _normalize_execution(exec_logs[-1]) if exec_logs else None
             ai_analysis = triaged.get("ai_analysis") or {}
-            trace.append(
+            _record(
                 {
                     "Stage": "2. AI Engine + RAG Triage",
                     "Module": "ai_engine/ai_engine.py + rag/retriever.py",
@@ -340,7 +346,7 @@ class SentinelClient:
             )
             if last_exec:
                 ver = last_exec.get("verification") or {}
-                trace.append(
+                _record(
                     {
                         "Stage": "3. SafeExecutor & Verifier",
                         "Module": "agent/executor.py -> agent/verifier.py",
@@ -370,7 +376,7 @@ class SentinelClient:
         except Exception:
             ai_result = {}
         t1 = time.perf_counter()
-        trace.append(
+        _record(
             {
                 "Stage": "1. AI Engine Triage",
                 "Module": "ai_engine/classifier.py + diagnosis.py + planner.py",
@@ -391,7 +397,7 @@ class SentinelClient:
         matches = retrieve_runbook(query, top_k=1, service=service)
         top_rb = matches[0] if matches else None
         t3 = time.perf_counter()
-        trace.append(
+        _record(
             {
                 "Stage": "2. Hybrid RAG Retrieval",
                 "Module": "rag/retriever.py -> retrieve_runbook()",
@@ -438,7 +444,7 @@ class SentinelClient:
                 new_status = "INVESTIGATING"
 
             ver = exec_result.get("verification") or {}
-            trace.append(
+            _record(
                 {
                     "Stage": "3. Risk Gate & SafeExecutor",
                     "Module": "agent/executor.py -> SafeExecutor.execute_tool()",
@@ -453,7 +459,7 @@ class SentinelClient:
                 }
             )
         else:
-            trace.append(
+            _record(
                 {
                     "Stage": "3. Risk Gate & SafeExecutor",
                     "Module": "agent/executor.py -> SafeExecutor.execute_tool()",

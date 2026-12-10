@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+import time
 
 import altair as alt
 import pandas as pd
@@ -709,6 +710,39 @@ def render_pipeline_trace(trace: list[dict] | None) -> None:
     st.dataframe(pd.DataFrame(trace), width="stretch", hide_index=True)
 
 
+def _run_incident_with_live_status(
+    title: str,
+    description: str,
+    service: str | None,
+    severity: str,
+    auto_execute: bool,
+) -> dict:
+    """Stream each pipeline stage live in an st.status box while executing."""
+    with st.status("Executing SENTINEL-AI Pipeline in real time...", expanded=True) as live_status:
+        def _on_step(step: dict) -> None:
+            st.markdown(
+                f"**{step['Stage']}** · `{step['Module']}` · "
+                f"PID `{step['PID']}` · **{step['Duration (ms)']} ms** → `{step['Status']}`  \n"
+                f"<span style='color:var(--muted); font-size:12px;'>{step['Output']}</span>",
+                unsafe_allow_html=True,
+            )
+            time.sleep(0.25)
+
+        outcome = client.create_and_triage_incident(
+            title=title,
+            description=description,
+            service=service,
+            severity=severity,
+            auto_execute=auto_execute,
+            on_step=_on_step,
+        )
+        live_status.update(
+            label=f"Pipeline complete for {outcome['ticket']['ID']} ({outcome['ticket']['Status']})",
+            state="complete",
+        )
+    return outcome
+
+
 def status_badge(status: str) -> str:
     upper = str(status).upper()
     if upper in {"HEALTHY", "RESOLVED", "EXECUTED", "APPROVED", "LOW"}:
@@ -1169,7 +1203,7 @@ def show_incidents() -> None:
         with col:
             if st.button(label, width="stretch", key=f"preset_{svc}"):
                 try:
-                    outcome = client.create_and_triage_incident(
+                    outcome = _run_incident_with_live_status(
                         title=title,
                         description=desc,
                         service=svc,
@@ -1233,7 +1267,7 @@ def show_incidents() -> None:
                     st.error("Please enter an incident title.")
                 else:
                     try:
-                        outcome = client.create_and_triage_incident(
+                        outcome = _run_incident_with_live_status(
                             title=title.strip(),
                             description=description.strip() or title.strip(),
                             service=None if svc_choice == "Auto-detect via RAG" else svc_choice,
